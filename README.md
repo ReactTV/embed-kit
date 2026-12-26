@@ -2,31 +2,11 @@
 
 Normalized API across different embed sources (YouTube, Twitch, TikTok, and others). Includes custom elements per provider and a React wrapper (`ReactEmbedKit`).
 
-## Install (GitHub Packages)
+## Install
 
-The package is published to GitHub Package Registry. Use the scoped name `@reacttv/embed-kit`.
-
-1. **Authenticate** with GitHub Packages (one-time). Create a [Personal Access Token](https://github.com/settings/tokens) with `read:packages` (and `write:packages` if you will publish). Then:
-
-   ```bash
-   npm login --scope=@reacttv --registry=https://npm.pkg.github.com
-   # Username: your GitHub username
-   # Password: your PAT (not your GitHub password)
-   # Email: your email
-   ```
-
-   Or add to your project or home `~/.npmrc` (never commit a real token):
-
-   ```
-   @reacttv:registry=https://npm.pkg.github.com
-   //npm.pkg.github.com/:_authToken=YOUR_GITHUB_PAT
-   ```
-
-2. **Install** the package:
-
-   ```bash
-   npm install @reacttv/embed-kit
-   ```
+```bash
+npm install @reacttv/embed-kit
+```
 
 ## Setup (developing this package)
 
@@ -39,10 +19,11 @@ npm run build
 
 The `prepare` script runs on install and builds `dist/` so consumers get a working build.
 
-## Publishing (GitHub Packages)
+## Publishing
 
-- **From CI**: Push a tag (e.g. `v0.1.0`) or create a GitHub Release; the workflow in `.github/workflows/publish.yml` builds and runs `npm publish` to GitHub Package Registry.
-- **Manually**: Ensure you’re logged in to the registry (`npm login --scope=@reacttv --registry=https://npm.pkg.github.com`), then run `npm run build` and `npm publish`.
+The package is on npm. Set the new version, log in with `npm login`, then run `npm publish`. It runs the tests and builds `dist/` first, and npm asks for a one-time code.
+
+The workflow in `.github/workflows/publish.yml` does the same when a GitHub release is published. It needs an `NPM_TOKEN` repository secret.
 
 ## Scripts
 
