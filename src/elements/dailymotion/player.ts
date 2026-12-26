@@ -1,218 +1,108 @@
-import { loadScript, EmbedVideoElement } from "../_base/index.js";
+import { defineEmbedElement, EmbedVideoElement, loadScript } from "../_base/index.js";
 import { REGEX_VIDEO, REGEX_SHORT, REGEX_EMBED } from "./constants.js";
-import type {
-  DailymotionEvents,
-  DailymotionPlayer,
-  DailymotionPlayerState,
-} from "./player.types.js";
+import type { DailymotionPlayer } from "./player.types.js";
 
-const DAILYMOTION_LIB = "https://geo.dailymotion.com/libs/player.js";
+const ID_PATTERNS = [REGEX_VIDEO, REGEX_SHORT, REGEX_EMBED];
 
-function loadDailymotionScript(): Promise<void> {
-  return loadScript(DAILYMOTION_LIB, {
+const loadDailymotionSdk = (): Promise<void> =>
+  loadScript("https://geo.dailymotion.com/libs/player.js", {
     isLoaded: () => !!window.dailymotion?.createPlayer,
     errorMessage: "Failed to load Dailymotion player script",
   });
-}
 
-function parseDailymotionId(src: string): string | undefined {
-  return src.match(REGEX_VIDEO)?.[1] ?? src.match(REGEX_SHORT)?.[1] ?? src.match(REGEX_EMBED)?.[1];
-}
-
-/**
- * Dailymotion embed player as a subclass of EmbedVideoElement.
- * Uses a slot in the shadow root so the mount div (light DOM) is visible; the SDK finds it by ID.
- */
 class DailymotionEmbedPlayer extends EmbedVideoElement {
-  protected player: DailymotionPlayer | null = null;
-  protected dmPlayerState: { destroyed: boolean } = { destroyed: false };
-  /** Mount element lives in light DOM so Dailymotion SDK (document.querySelector) can find it. */
-  private dmMountEl: HTMLDivElement | null = null;
-  /** Scoped style so .dailymotion-player-root has correct dimensions before first paint (avoids flash). */
-  private dmRootStyleEl: HTMLStyleElement | null = null;
+  private player: DailymotionPlayer | null = null;
 
   constructor() {
     super();
-    const root = this.shadowRoot!;
-    const container = this.embedContainer!;
-    root.removeChild(container);
-    const style = document.createElement("style");
-    style.textContent = "slot { pointer-events: none; } slot::slotted(*) { pointer-events: auto; }";
-    root.appendChild(style);
-    const wrapper = document.createElement("div");
-    wrapper.style.cssText = "width:100%;height:100%;display:block;position:relative;";
-    container.style.cssText = "width:100%;height:100%;display:block;position:absolute;inset:0;";
-    wrapper.appendChild(container);
     const slot = document.createElement("slot");
     slot.style.cssText = "position:absolute;inset:0;display:block;";
-    wrapper.appendChild(slot);
-    root.appendChild(wrapper);
+    this.embedContainer.appendChild(slot);
   }
 
-  override load(): void {
-    this.player?.destroy();
-    this.player = null;
-
-    if (this.dmRootStyleEl?.parentNode) {
-      this.dmRootStyleEl.remove();
-      this.dmRootStyleEl = null;
-    }
-    if (this.dmMountEl?.parentNode) {
-      this.dmMountEl.remove();
-      this.dmMountEl = null;
-    }
-
-    const attributes = this.getAttributes();
-    const videoId = parseDailymotionId(attributes.src ?? "");
-
-    if (!videoId) return;
-
+  /** The SDK finds its mount element by ID in the page, so it goes in this element's light DOM. */
+  private mountPlayerRoot(): string {
     const mountId = `dm-${Math.random().toString(36).slice(2, 11)}`;
-    const mountEl = document.createElement("div");
-    mountEl.id = mountId;
-    mountEl.style.cssText = "width:100%;height:100%;display:block;";
-    this.dmMountEl = mountEl;
-    this.appendChild(mountEl);
+    const mountElement = document.createElement("div");
+    mountElement.id = mountId;
+    mountElement.style.cssText = "width:100%;height:100%;display:block;";
 
-    const styleEl = document.createElement("style");
-    const rootSelector = `#${mountId}.dailymotion-player-root`;
-    styleEl.textContent = `${rootSelector}{padding-bottom:0!important;height:100%!important;width:100%!important}`;
-    this.dmRootStyleEl = styleEl;
-    this.appendChild(styleEl);
+    // The SDK sizes its root with padding, which would flash at the wrong height.
+    const style = document.createElement("style");
+    style.textContent = `#${mountId}.dailymotion-player-root{padding-bottom:0!important;height:100%!important;width:100%!important}`;
+    this.replaceChildren(mountElement, style);
+    return mountId;
+  }
 
-    const params: Record<string, unknown> = {};
-    if (this.options.autoplay) params.autoplay = true;
-    if (!this.options.controls) params.controls = false;
-    const startTime = this.options.config.dailymotion.startTime;
-    if (startTime != null) params.startTime = Number(startTime);
+  protected override open(src: string): void {
+    const video = ID_PATTERNS.map((pattern) => src.match(pattern)?.[1]).find(Boolean);
+    if (!video) return;
 
-    void loadDailymotionScript()
+    const mountId = this.mountPlayerRoot();
+    const { loadId } = this;
+    void loadDailymotionSdk()
       .then(() => {
-        if (this.dmPlayerState.destroyed || !this.isConnected) return undefined;
-        if (!window.dailymotion?.createPlayer) {
-          return Promise.reject(new Error("Dailymotion player API not available"));
-        }
-        return window.dailymotion.createPlayer(mountId, {
-          video: videoId,
-          ...(Object.keys(params).length > 0 ? { params } : {}),
+        if (loadId !== this.loadId) return undefined;
+
+        const startTime = this.resolveStartSeconds();
+        return window.dailymotion!.createPlayer(mountId, {
+          video,
+          params: {
+            ...(this.isOn("autoplay") ? { autoplay: true } : {}),
+            ...(this.isOn("controls") ? {} : { controls: false }),
+            ...(startTime === undefined ? {} : { startTime: Math.floor(startTime) }),
+          },
         });
       })
-      .then((dmPlayer) => {
-        if (!dmPlayer || this.dmPlayerState.destroyed || !this.isConnected) return;
-
-        this.player = dmPlayer;
-
-        const { events } = window.dailymotion!;
-        this.createListeners(dmPlayer, events);
-        this.setInitialPlayerState();
-        this.dispatchReadyEvent();
-      })
-      .catch((err) => {
-        throw err;
-      });
-  }
-
-  setInitialPlayerState(): void {
-    const attributes = this.getAttributes();
-
-    if (attributes.volume) {
-      const vol = parseFloat(attributes.volume);
-      this.volume = vol;
-    }
-
-    if (attributes.muted) {
-      this.muted = attributes.muted === "true";
-    }
-
-    if (attributes.playing) {
-      this.playing = attributes.playing === "true";
-    }
-  }
-
-  createListeners(dmPlayer: DailymotionPlayer, events: DailymotionEvents): void {
-    dmPlayer.on(events.PLAYER_ERROR, () => {
-      this.playerState.error = {
-        code: 0,
-        message: "Dailymotion playback error",
-      } as MediaError;
-      this.dispatchErrorEvent(this.playerState.error);
-    });
-    if (events.VIDEO_ERROR) {
-      dmPlayer.on(events.VIDEO_ERROR, () => {
-        this.playerState.error = {
-          code: 0,
-          message: "Dailymotion playback error",
-        } as MediaError;
-        this.dispatchErrorEvent(this.playerState.error);
-      });
-    }
-
-    dmPlayer.on(events.VIDEO_PLAY, () => {
-      this.playerState.isPaused = false;
-      this.dispatchPlayEvent();
-    });
-
-    dmPlayer.on(events.VIDEO_PLAYING, () => {
-      this.dispatchPlayingEvent();
-      this.dispatchVisibleFrameOnce();
-    });
-
-    dmPlayer.on(events.VIDEO_PAUSE, () => {
-      this.playerState.isPaused = true;
-      this.dispatchPauseEvent();
-    });
-
-    dmPlayer.on(events.VIDEO_BUFFERING, () => {
-      this.dispatchBufferingEvent();
-    });
-
-    dmPlayer.on(events.VIDEO_END, () => {
-      this.dispatchEndedEvent();
-    });
-
-    dmPlayer.on(events.VIDEO_SEEKEND, (data: DailymotionPlayerState) => {
-      this.playerState.currentTime = data.videoTime ?? 0;
-      this.dispatchProgressEvent(this.playerState.currentTime);
-    });
-
-    dmPlayer.on(events.VIDEO_DURATIONCHANGE, (data: DailymotionPlayerState) => {
-      const nextDuration = data.videoDuration ?? 0;
-      if (nextDuration !== this.playerState.duration) {
-        this.playerState.duration = nextDuration;
-        this.dispatchDurationChangeEvent(this.playerState.duration);
-      }
-    });
-
-    dmPlayer.on(events.PLAYER_VOLUMECHANGE, (data: DailymotionPlayerState) => {
-      const muted = data.playerIsMuted ?? false;
-      if (muted !== this.playerState.muted) {
-        this.playerState.muted = muted;
-        this.dispatchMuteChangeEvent(muted);
-      }
-      if (typeof data.playerVolume === "number" && !Number.isNaN(data.playerVolume)) {
-        if (data.playerVolume !== this.playerState.volume) {
-          this.playerState.volume = data.playerVolume;
-          this.dispatchVolumeChangeEvent(data.playerVolume * 100);
+      .then((player) => {
+        if (!player) return;
+        if (loadId !== this.loadId) {
+          player.destroy();
+          return;
         }
-      }
-    });
 
-    dmPlayer.on(events.VIDEO_TIMECHANGE, (state?: DailymotionPlayerState) => {
-      const time = state?.videoTime ?? this.playerState.currentTime;
-      this.playerState.currentTime = time;
-      this.dispatchProgressEvent(time);
-    });
+        this.player = player;
+        this.listenToPlayer(player);
+        this.handlePlayerReady();
+      });
   }
 
-  connectedCallback(): void {
-    super.connectedCallback();
+  protected override unload(): void {
+    super.unload();
+    this.player?.destroy();
+    this.player = null;
+    this.replaceChildren();
+  }
 
-    const src = this.getAttribute("src");
-    if (!src) return;
+  private listenToPlayer(player: DailymotionPlayer): void {
+    const { events } = window.dailymotion!;
+    const reportPlaybackError = () => this.reportError("Dailymotion playback error");
+    player.on(events.PLAYER_ERROR, reportPlaybackError);
+    if (events.VIDEO_ERROR) player.on(events.VIDEO_ERROR, reportPlaybackError);
 
-    if (!parseDailymotionId(src)) return;
-
-    this.load();
+    player.on(events.VIDEO_PLAY, () => {
+      this.state.isPaused = false;
+      this.emit("onPlay");
+    });
+    player.on(events.VIDEO_PLAYING, () => {
+      this.emit("onPlaying");
+      this.emitVisibleFrameOnce();
+    });
+    player.on(events.VIDEO_PAUSE, () => {
+      this.state.isPaused = true;
+      this.emit("onPause");
+    });
+    player.on(events.VIDEO_BUFFERING, () => this.emit("onBuffering"));
+    player.on(events.VIDEO_END, () => this.emit("onEnded"));
+    player.on(events.VIDEO_SEEKEND, (state) => this.updateTime(state?.videoTime ?? 0));
+    player.on(events.VIDEO_TIMECHANGE, (state) =>
+      this.updateTime(state?.videoTime ?? this.state.currentTime)
+    );
+    player.on(events.VIDEO_DURATIONCHANGE, (state) => this.updateDuration(state?.videoDuration));
+    player.on(events.PLAYER_VOLUMECHANGE, (state) => {
+      this.updateMuted(state?.playerIsMuted);
+      this.updateVolume(state?.playerVolume === undefined ? undefined : state.playerVolume * 100);
+    });
   }
 
   override play(): Promise<void> {
@@ -225,98 +115,18 @@ class DailymotionEmbedPlayer extends EmbedVideoElement {
     return Promise.resolve();
   }
 
-  override destroy(): void {
-    super.destroy();
-    this.dmPlayerState.destroyed = true;
-    this.player?.destroy();
-    this.player = null;
-    if (this.dmRootStyleEl?.parentNode) {
-      this.dmRootStyleEl.remove();
-      this.dmRootStyleEl = null;
-    }
-    if (this.dmMountEl?.parentNode) {
-      this.dmMountEl.remove();
-      this.dmMountEl = null;
-    }
-  }
-
-  override get playing(): boolean {
-    return !this.paused;
-  }
-
-  override set playing(value: boolean) {
-    if (value) {
-      this.play();
-    } else {
-      this.pause();
-    }
-  }
-
-  override set controls(value: boolean) {
-    this.options.controls = value;
-    this.load();
-  }
-
   override seek(seconds: number): void {
-    this.player?.seek(seconds);
-    this.playerState.currentTime = seconds;
+    super.seek(seconds);
+    void this.player?.seek(seconds);
   }
 
-  override mute(): void {
-    this.playerState.muted = true;
-    this.player?.setMute(true);
-    this.dispatchMuteChangeEvent(true);
+  protected override sendMuted(muted: boolean): void {
+    this.player?.setMute(muted);
   }
 
-  override unmute(): void {
-    this.playerState.muted = false;
-    this.player?.setMute(false);
-    this.dispatchMuteChangeEvent(false);
-  }
-
-  override get paused(): boolean {
-    return this.playerState.isPaused;
-  }
-
-  override get currentTime(): number {
-    return this.playerState.currentTime;
-  }
-
-  override set currentTime(seconds: number) {
-    this.seek(seconds);
-  }
-
-  override get duration(): number {
-    return this.playerState.duration;
-  }
-
-  override get muted(): boolean {
-    return this.playerState.muted;
-  }
-
-  override set muted(value: boolean) {
-    if (value) {
-      this.mute();
-    } else {
-      this.unmute();
-    }
-  }
-
-  override get volume(): number {
-    return (this.playerState.volume ?? 1) * 100;
-  }
-
-  override set volume(vol: number) {
-    const v = Math.max(0, Math.min(1, vol / 100));
-    this.playerState.volume = v;
-    this.player?.setVolume?.(v);
-  }
-
-  override get error() {
-    return this.playerState.error;
+  protected override sendVolume(volume: number): void {
+    this.player?.setVolume?.(volume / 100);
   }
 }
 
-if (globalThis.customElements && !globalThis.customElements.get("dailymotion-video")) {
-  globalThis.customElements.define("dailymotion-video", DailymotionEmbedPlayer);
-}
+defineEmbedElement("dailymotion-video", DailymotionEmbedPlayer);

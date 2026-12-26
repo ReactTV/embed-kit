@@ -32,7 +32,7 @@ module.exports = {
       files: ["*.ts", "*.tsx"],
       rules: {
         "no-unused-vars": "off",
-        "@typescript-eslint/no-unused-vars": ["error", { argsIgnorePattern: "^_" }],
+        "@typescript-eslint/no-unused-vars": ["error", { argsIgnorePattern: "^_", ignoreRestSiblings: true }],
         "import/no-extraneous-dependencies": [
           "error",
           { devDependencies: ["**/*.test.ts", "**/*.test.tsx", "**/test/**"] },
@@ -40,13 +40,14 @@ module.exports = {
         "import/extensions": "off",
       },
     },
+    { files: ["*.test.tsx"], rules: { "max-classes-per-file": "off" } },
   ],
   ignorePatterns: ["dist/", "node_modules/", "*.cjs"],
   rules: {
     "import/prefer-default-export": "off",
     "quotes": ["error", "double", { avoidEscape: true }],
     "max-len": ["warn", { code: 120, ignoreUrls: true, ignoreStrings: true }],
-    "comma-dangle": ["warn", "always-multiline"],
+    "comma-dangle": "off",
     "no-nested-ternary": "warn",
     "object-curly-newline": "off",
     "lines-between-class-members": "off",

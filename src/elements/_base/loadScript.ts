@@ -1,40 +1,36 @@
 export interface LoadScriptOptions {
-  /**
-   * If provided and returns true, skip loading and resolve immediately.
-   */
-  isLoaded?: () => boolean;
-  /**
-   * If provided, resolve when this promise resolves instead of on script onload.
-   * Use for SDKs that signal readiness via a global callback (e.g. YouTube's onYouTubeIframeAPIReady).
-   * The script is still appended; rejection on script error still applies.
-   */
+  /** Skips loading when the page already has the SDK. */
+  isLoaded: () => boolean;
+  /** For SDKs that signal readiness through a global callback instead of the script's load event. */
   ready?: () => Promise<void>;
-  /** Error message when script fails to load. */
-  errorMessage?: string;
+  errorMessage: string;
 }
 
-/**
- * Load a script by URL. Resolves when the script has loaded (script.onload),
- * or when options.ready() resolves if provided. Rejects on script load error.
- * If options.isLoaded() returns true, resolves immediately without loading.
- */
-export function loadScript(url: string, options: LoadScriptOptions = {}): Promise<void> {
-  const { isLoaded, ready, errorMessage = "Failed to load script" } = options;
+const pendingScripts = new Map<string, Promise<void>>();
 
-  if (isLoaded?.()) return Promise.resolve();
+/** Loads an SDK script once, however many players ask for it. A failed load can be tried again. */
+export function loadScript(
+  url: string,
+  { isLoaded, ready, errorMessage }: LoadScriptOptions
+): Promise<void> {
+  if (isLoaded()) return Promise.resolve();
 
-  return new Promise((resolve, reject) => {
+  const pending = pendingScripts.get(url);
+  if (pending) return pending;
+
+  const loading = new Promise<void>((resolve, reject) => {
     const script = document.createElement("script");
     script.src = url;
     script.async = true;
     script.onerror = () => reject(new Error(errorMessage));
-
     if (ready) {
       ready().then(resolve, reject);
     } else {
       script.onload = () => resolve();
     }
-
     document.head.appendChild(script);
-  });
+  }).finally(() => pendingScripts.delete(url));
+
+  pendingScripts.set(url, loading);
+  return loading;
 }

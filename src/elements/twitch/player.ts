@@ -1,4 +1,4 @@
-import { createIframe, EmbedVideoElement } from "../_base/index.js";
+import { defineEmbedElement, EmbedVideoElement } from "../_base/index.js";
 import {
   EMBED_ORIGIN,
   EmbedEvents,
@@ -12,347 +12,130 @@ import {
   REGEX_CLIP,
   REGEX_VIDEO,
 } from "./constants.js";
-import type { TTwitchMessage } from "./player.types.js";
+import type { ITwitchUpdateStateParams, TTwitchMessage } from "./player.types.js";
 
-const parseTwitchUrl = (url: string) => {
-  const videoId = url.match(REGEX_VIDEO)?.[1];
-  const clipSlug = url.match(REGEX_CLIPS_HOST)?.[1] || url.match(REGEX_CLIP)?.[1];
-  const channelName = url.match(REGEX_CHANNEL)?.[1];
-  return { videoId, clipSlug, channelName };
-};
+/** Twitch's `time` format, e.g. `1h2m3s`. */
+const formatTwitchTime = (seconds: number) =>
+  `${Math.floor(seconds / 3600)}h${Math.floor((seconds % 3600) / 60)}m${Math.floor(seconds % 60)}s`;
 
-const getTwitchEmbedSrc = (url: string) => {
-  const { videoId, clipSlug, channelName } = parseTwitchUrl(url);
-
+const getEmbedUrl = (src: string, startSeconds: number | undefined): string | undefined => {
+  const videoId = src.match(REGEX_VIDEO)?.[1];
   if (videoId) {
-    return `https://player.twitch.tv/?video=${encodeURIComponent(videoId)}`;
+    const time = startSeconds ? `&time=${formatTwitchTime(startSeconds)}` : "";
+    return `https://player.twitch.tv/?video=${videoId}${time}`;
   }
-  if (clipSlug) {
-    return `https://clips.twitch.tv/embed?clip=${encodeURIComponent(clipSlug)}`;
-  }
-  if (channelName) {
-    return `https://player.twitch.tv/?channel=${encodeURIComponent(channelName)}`;
-  }
-  return "";
+
+  const clipSlug = src.match(REGEX_CLIPS_HOST)?.[1] ?? src.match(REGEX_CLIP)?.[1];
+  if (clipSlug) return `https://clips.twitch.tv/embed?clip=${clipSlug}`;
+
+  const channelName = src.match(REGEX_CHANNEL)?.[1];
+  return channelName ? `https://player.twitch.tv/?channel=${channelName}` : undefined;
 };
 
-type TGenerateIframeSrcProps = {
-  url: string;
-  controls: boolean;
-  autoplay: boolean;
-  muted: boolean;
-};
-
-const generateIframeSrc = ({ url, controls, autoplay, muted }: TGenerateIframeSrcProps) => {
-  const parent = encodeURIComponent(window.location.hostname);
-  return `${getTwitchEmbedSrc(url)}&parent=${parent}&controls=${controls}&autoplay=${autoplay}&muted=${muted}`;
-};
-
-/**
- * Twitch embed player as a subclass of EmbedVideoElement.
- */
 class TwitchEmbedPlayer extends EmbedVideoElement {
-  protected twitchPlayerState: { destroyed: boolean } = { destroyed: false };
+  protected override open(src: string): void {
+    const embedUrl = getEmbedUrl(src, this.resolveStartSeconds());
+    if (!embedUrl) return;
 
-  override load(): void {
-    if (this.iframe?.parentNode) {
-      this.iframe.remove();
-      this.iframe = null;
-    }
-    window.removeEventListener("message", this.handleMessage);
-    this.handleMessage = () => {};
-
-    const attributes = this.getAttributes();
-    const embedSrc = getTwitchEmbedSrc(attributes.src ?? "");
-
-    if (!embedSrc) return;
-
-    const iframeSrc = generateIframeSrc({
-      url: attributes.src!,
-      controls: this.options.controls,
-      autoplay: this.options.autoplay,
-      muted: this.options.muted,
+    const params = new URLSearchParams({
+      parent: window.location.hostname,
+      controls: String(this.isOn("controls")),
+      autoplay: String(this.isOn("autoplay")),
+      muted: String(this.isOn("muted")),
     });
-
-    const iframe = createIframe(iframeSrc);
-
-    const send = (command: number, params?: number | boolean): void => {
-      if (this.twitchPlayerState.destroyed || !iframe.contentWindow) return;
-      iframe.contentWindow.postMessage(
-        { eventName: command, params, namespace: NS_PLAYER_PROXY },
-        EMBED_ORIGIN
-      );
-    };
-
-    const handleMessage = (event: MessageEvent): void => {
-      if (this.twitchPlayerState.destroyed) return;
-      if (event.source !== iframe.contentWindow || event.origin !== EMBED_ORIGIN) return;
-
-      const message = event.data as TTwitchMessage;
-
-      if (message.namespace === NS_EMBED) {
-        if (message.eventName === "ready") {
-          if (this.options.captions) {
-            send(PlayerCommands.ENABLE_CAPTIONS);
-          } else {
-            send(PlayerCommands.DISABLE_CAPTIONS);
-          }
-          this.setInitialPlayerState();
-          this.dispatchReadyEvent();
-        }
-        if (message.eventName === "error") {
-          const msg = message.params?.message ?? "Twitch embed error";
-          this.playerState.error = { code: 0, message: msg } as MediaError;
-          this.dispatchErrorEvent(this.playerState.error);
-        }
-        if (message.eventName === "seek") {
-          this.playerState.currentTime = message.params.position;
-          this.dispatchProgressEvent(message.params.position);
-        }
-        if (
-          message.eventName === "play" ||
-          message.eventName === "playing" ||
-          message.eventName === "video.play"
-        ) {
-          this.playerState.isPaused = false;
-          this.dispatchPlayEvent();
-        }
-        if (message.eventName === EmbedEvents.PLAYBACK_BLOCKED) {
-          if (!this.playerState.isPaused) {
-            this.playerState.isPaused = true;
-            this.dispatchPauseEvent();
-          }
-        }
-      }
-
-      if (message.namespace === NS_PLAYER_PROXY && message.eventName === "UPDATE_STATE") {
-        const p = message.params;
-        const isPaused = isPausedPlaybackState(p.playback);
-
-        if (isPaused && !this.playerState.isPaused) {
-          this.playerState.isPaused = true;
-          this.dispatchPauseEvent();
-        } else if (!isPaused && this.playerState.isPaused) {
-          this.playerState.isPaused = false;
-        }
-
-        if (p.playback === PlaybackState.BUFFERING) {
-          this.dispatchBufferingEvent();
-        }
-        if (p.playback === PlaybackState.PLAYING) {
-          this.dispatchPlayingEvent();
-          this.dispatchVisibleFrameOnce();
-        }
-        if (p.playback === PlaybackState.ENDED) {
-          this.dispatchEndedEvent();
-        }
-
-        this.playerState.currentTime = p.currentTime;
-
-        if (typeof p.duration === "number" && p.duration !== this.playerState.duration) {
-          this.playerState.duration = p.duration;
-          this.dispatchDurationChangeEvent(p.duration);
-        }
-
-        if (typeof p.muted === "boolean") {
-          if (p.muted !== this.playerState.muted) {
-            this.playerState.muted = p.muted;
-            this.dispatchMuteChangeEvent(p.muted);
-          }
-        }
-        // Twitch reports 0–1; the element's contract is 0–100 like YouTube.
-        if (typeof p.volume === "number" && !Number.isNaN(p.volume)) {
-          const volume = Math.round(p.volume * 100);
-          if (volume !== this.playerState.volume) {
-            this.playerState.volume = volume;
-            this.dispatchVolumeChangeEvent(volume);
-          }
-        }
-
-        this.dispatchProgressEvent(p.currentTime);
-      }
-    };
-
-    this.iframe = iframe;
-    this.handleMessage = handleMessage;
-    this.getEmbedContainer().appendChild(iframe);
-    window.addEventListener("message", handleMessage);
+    this.openIframe(`${embedUrl}&${params}`, {
+      origin: EMBED_ORIGIN,
+      onMessage: (data) => this.handleMessage(data as TTwitchMessage),
+    });
   }
 
-  setInitialPlayerState(): void {
-    const attributes = this.getAttributes();
+  private send(command: number, params?: number | boolean): void {
+    this.iframe?.contentWindow?.postMessage(
+      { eventName: command, params, namespace: NS_PLAYER_PROXY },
+      EMBED_ORIGIN
+    );
+  }
 
-    if (attributes.volume) {
-      this.volume = parseFloat(attributes.volume);
+  private handleMessage(message: TTwitchMessage): void {
+    if (message.namespace === NS_PLAYER_PROXY) {
+      if (message.eventName === "UPDATE_STATE") this.handleStateUpdate(message.params);
+      return;
     }
+    if (message.namespace !== NS_EMBED) return;
 
-    if (attributes.muted) {
-      this.muted = attributes.muted === "true";
-    }
-
-    if (attributes.playing) {
-      this.playing = attributes.playing === "true";
+    switch (message.eventName) {
+      case EmbedEvents.READY:
+        this.onCaptionsChange();
+        this.handlePlayerReady();
+        break;
+      case EmbedEvents.ERROR:
+        this.reportError(message.params?.message ?? "Twitch embed error");
+        break;
+      case EmbedEvents.SEEK:
+        this.updateTime(message.params.position);
+        break;
+      case EmbedEvents.PLAY:
+      case EmbedEvents.PLAYING:
+      case EmbedEvents.VIDEO_PLAY:
+        this.state.isPaused = false;
+        this.emit("onPlay");
+        break;
+      case EmbedEvents.PLAYBACK_BLOCKED:
+        this.updatePaused(true);
+        break;
     }
   }
 
-  connectedCallback(): void {
-    super.connectedCallback();
+  private updatePaused(isPaused: boolean): void {
+    if (isPaused && !this.state.isPaused) this.emit("onPause");
+    this.state.isPaused = isPaused;
+  }
 
-    const src = this.getAttribute("src");
-    if (!src) return;
+  private handleStateUpdate(params: ITwitchUpdateStateParams): void {
+    const { playback, currentTime, duration, muted, volume } = params;
+    this.updatePaused(isPausedPlaybackState(playback));
+    if (playback === PlaybackState.BUFFERING) this.emit("onBuffering");
+    if (playback === PlaybackState.PLAYING) {
+      this.emit("onPlaying");
+      this.emitVisibleFrameOnce();
+    }
+    if (playback === PlaybackState.ENDED) this.emit("onEnded");
 
-    if (!getTwitchEmbedSrc(src)) return;
+    this.updateDuration(duration);
+    this.updateMuted(muted);
+    // Twitch reports 0-1.
+    this.updateVolume(volume === undefined ? undefined : Math.round(volume * 100));
+    this.updateTime(currentTime);
+  }
 
-    this.load();
+  protected override onCaptionsChange(): void {
+    this.send(
+      this.isOn("captions") ? PlayerCommands.ENABLE_CAPTIONS : PlayerCommands.DISABLE_CAPTIONS
+    );
   }
 
   override play(): Promise<void> {
-    if (this.iframe?.contentWindow) {
-      this.iframe.contentWindow.postMessage(
-        {
-          eventName: PlayerCommands.PLAY,
-          params: undefined,
-          namespace: NS_PLAYER_PROXY,
-        },
-        EMBED_ORIGIN
-      );
-    }
+    this.send(PlayerCommands.PLAY);
     return Promise.resolve();
   }
 
   override pause(): Promise<void> {
-    if (this.iframe?.contentWindow) {
-      this.iframe.contentWindow.postMessage(
-        {
-          eventName: PlayerCommands.PAUSE,
-          params: undefined,
-          namespace: NS_PLAYER_PROXY,
-        },
-        EMBED_ORIGIN
-      );
-    }
+    this.send(PlayerCommands.PAUSE);
     return Promise.resolve();
   }
 
-  override destroy(): void {
-    super.destroy();
-    this.twitchPlayerState.destroyed = true;
-    window.removeEventListener("message", this.handleMessage);
-    if (this.iframe?.parentNode) this.iframe.remove();
-    this.iframe = null;
-  }
-
-  override get playing(): boolean {
-    return !this.paused;
-  }
-
-  override set playing(value: boolean) {
-    if (value) {
-      this.play();
-    } else {
-      this.pause();
-    }
-  }
-
-  override set controls(value: boolean) {
-    this.options.controls = value;
-    this.load();
-  }
-
   override seek(seconds: number): void {
-    if (this.iframe?.contentWindow) {
-      this.iframe.contentWindow.postMessage(
-        {
-          eventName: PlayerCommands.SEEK,
-          params: seconds,
-          namespace: NS_PLAYER_PROXY,
-        },
-        EMBED_ORIGIN
-      );
-    }
-    this.playerState.currentTime = seconds;
+    super.seek(seconds);
+    this.send(PlayerCommands.SEEK, seconds);
   }
 
-  override mute(): void {
-    this.playerState.muted = true;
-    if (this.iframe?.contentWindow) {
-      this.iframe.contentWindow.postMessage(
-        {
-          eventName: PlayerCommands.SET_MUTED,
-          params: true,
-          namespace: NS_PLAYER_PROXY,
-        },
-        EMBED_ORIGIN
-      );
-    }
+  protected override sendMuted(muted: boolean): void {
+    this.send(PlayerCommands.SET_MUTED, muted);
   }
 
-  override unmute(): void {
-    this.playerState.muted = false;
-    if (this.iframe?.contentWindow) {
-      this.iframe.contentWindow.postMessage(
-        {
-          eventName: PlayerCommands.SET_MUTED,
-          params: false,
-          namespace: NS_PLAYER_PROXY,
-        },
-        EMBED_ORIGIN
-      );
-    }
-  }
-
-  override get paused(): boolean {
-    return this.playerState.isPaused;
-  }
-
-  override get currentTime(): number {
-    return this.playerState.currentTime;
-  }
-
-  override set currentTime(seconds: number) {
-    this.seek(seconds);
-  }
-
-  override get duration(): number {
-    return this.playerState.duration;
-  }
-
-  override get muted(): boolean {
-    return this.playerState.muted;
-  }
-
-  override set muted(value: boolean) {
-    if (value) {
-      this.mute();
-    } else {
-      this.unmute();
-    }
-  }
-
-  override get volume(): number {
-    return this.playerState.volume ?? 100;
-  }
-
-  override set volume(vol: number) {
-    const v = Math.max(0, Math.min(100, vol));
-    this.playerState.volume = v;
-    if (this.iframe?.contentWindow) {
-      this.iframe.contentWindow.postMessage(
-        {
-          eventName: PlayerCommands.SET_VOLUME,
-          params: v / 100,
-          namespace: NS_PLAYER_PROXY,
-        },
-        EMBED_ORIGIN
-      );
-    }
-  }
-
-  override get error() {
-    return this.playerState.error;
+  protected override sendVolume(volume: number): void {
+    this.send(PlayerCommands.SET_VOLUME, volume / 100);
   }
 }
 
-if (globalThis.customElements && !globalThis.customElements.get("twitch-video")) {
-  globalThis.customElements.define("twitch-video", TwitchEmbedPlayer);
-}
+defineEmbedElement("twitch-video", TwitchEmbedPlayer);

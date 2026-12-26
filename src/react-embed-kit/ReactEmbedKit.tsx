@@ -1,14 +1,30 @@
-import React, { useRef, useEffect, useLayoutEffect, useState, useCallback } from "react";
-import "./embed-elements.js";
-import { getProviderForUrl } from "./providers.js";
-import type {
-  EmbedPlayerRef,
-  TDispatchedEventPayloads,
-  IDispatchedEventCallbacks,
-} from "../elements/_base/player.types.js";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { mergeRefs } from "react-merge-refs";
+import type { EmbedVideoElement, TProviderConfig } from "../elements/_base/EmbedVideoElement.js";
+import type { EmbedPlayerRef, IDispatchedEventCallbacks } from "../elements/_base/player.types.js";
 import { isMediaFileUrl } from "./constants.js";
 import HtmlPlayer from "./HtmlPlayer.js";
-import { useOnTickInterval } from "./useOnTickInterval.js";
+import { getProviderForUrl } from "./providers.js";
+
+const DEFAULT_TICK_RATE_MS = 100;
+
+const PLAYER_EVENTS = [
+  "onReady",
+  "onPlay",
+  "onPlaying",
+  "onPause",
+  "onBuffering",
+  "onEnded",
+  "onError",
+  "onProgress",
+  "onDurationChange",
+  "onVolumeChange",
+  "onMuteChange",
+  "onPlaybackRateChange",
+  "onPlaybackQualityChange",
+  "onCued",
+  "onVisibleFrame",
+] as const satisfies (keyof IDispatchedEventCallbacks)[];
 
 export type ReactEmbedKitProps = IDispatchedEventCallbacks & {
   src?: string;
@@ -18,307 +34,173 @@ export type ReactEmbedKitProps = IDispatchedEventCallbacks & {
   style?: React.CSSProperties;
   autoplay?: boolean;
   playing?: boolean;
-  pip?: boolean;
   muted?: boolean;
-  volume?: number; // 0-100
+  /** 0-100. */
+  volume?: number;
+  /** Where to start; a new value loads the video again from there. */
   startSeconds?: number;
-  seekTo?: number | null;
-  progressInterval?: number;
-  tickRate?: number;
+  /**
+   * The start position right now, read when the player is created. Use it with `startSeconds` for
+   * live timelines, so the time spent loading isn't lost. A new function never causes a load.
+   */
+  getStartSeconds?: () => number | undefined;
   controls?: boolean;
   captions?: boolean;
   annotations?: boolean;
   config?: {
-    youtube?: Record<string, number | string | undefined>;
-    vimeo?: Record<string, number | string | undefined>;
+    youtube?: TProviderConfig;
+    vimeo?: TProviderConfig;
   };
   playerRef?: React.Ref<EmbedPlayerRef>;
+  /** Called every `tickRate` ms (100 by default) while a player is mounted. */
+  onTick?: () => void;
+  tickRate?: number;
   /** Called when `src` matches no provider and isn't a media file; nothing renders. */
   onUnsupportedUrl?: (url: string) => void;
 };
 
-const normalizeStartSeconds = (startSeconds: number | undefined): number | undefined => {
-  if (startSeconds == null || !Number.isFinite(startSeconds) || startSeconds <= 0) {
-    return undefined;
+const setAttribute = (
+  element: HTMLElement,
+  name: string,
+  value: string | number | boolean | undefined
+) => {
+  if (value === undefined) {
+    element.removeAttribute(name);
+  } else if (element.getAttribute(name) !== String(value)) {
+    element.setAttribute(name, String(value));
   }
-
-  return Math.floor(startSeconds);
 };
 
+const serializeConfig = (config: TProviderConfig | undefined) =>
+  config && Object.keys(config).length > 0 ? JSON.stringify(config) : undefined;
+
 export function ReactEmbedKit(props: ReactEmbedKitProps): React.ReactElement {
-  const { onUnsupportedUrl, ...htmlPlayerProps } = props;
   const {
-    autoplay,
-    muted,
-    src,
-    width,
+    src = "",
     height,
-    controls = true,
-    captions,
-    annotations,
-    playing,
-    onReady,
-    onError,
-    onPlay,
-    onPlaying,
-    onPause,
-    onBuffering,
-    onEnded,
-    onProgress,
-    onDurationChange,
-    onVolumeChange,
-    onMuteChange,
-    onPlaybackRateChange,
-    onPlaybackQualityChange,
-    onCued,
-    onVisibleFrame,
-    onTick,
-    playerRef,
-    volume,
-    config,
-    startSeconds,
-    tickRate,
     className,
     style,
+    autoplay = false,
+    playing,
+    muted = false,
+    volume,
+    startSeconds,
+    controls = true,
+    captions = false,
+    annotations = false,
+    config,
+    playerRef,
+    onTick,
+    tickRate = DEFAULT_TICK_RATE_MS,
   } = props;
 
-  const [isClient, setIsClient] = useState(false);
-  const [tagReady, setTagReady] = useState(false);
-
-  const isHtmlPlayer = !!src && isMediaFileUrl(src);
-
-  const embedRef = useRef<EmbedPlayerRef>(null);
-  const [wiredElement, setWiredElement] = useState<HTMLElement | null>(null);
-
-  // Derived synchronously — no extra render cycle when src changes.
-  const embedUrl = isClient && tagReady ? (src ?? "") : "";
-  const embedUrlRef = useRef(embedUrl);
-  embedUrlRef.current = embedUrl;
-
-  const resolved = embedUrl && !isHtmlPlayer ? getProviderForUrl(embedUrl) : null;
-  const unsupportedUrl = embedUrl && !isHtmlPlayer && !resolved ? embedUrl : "";
-  const onUnsupportedUrlRef = useRef(onUnsupportedUrl);
-  onUnsupportedUrlRef.current = onUnsupportedUrl;
-
-  useEffect(() => {
-    if (unsupportedUrl) onUnsupportedUrlRef.current?.(unsupportedUrl);
-  }, [unsupportedUrl]);
-
-  useEffect(() => {
-    setIsClient(true);
-  }, []);
-
-  useEffect(() => {
-    if (!isClient) return;
-    setTagReady(false);
-    import("./registerEmbedElements.js")
-      .then(() => setTagReady(true))
-      .catch((err) => {
-        // eslint-disable-next-line no-console -- surface load failure for debugging
-        console.error("[ReactEmbedKit] Failed to load embed player modules:", err);
-      });
-  }, [isClient]);
-
-  // Wire consumer events to the embed element once the custom element ref is set.
-  useEffect(() => {
-    const el = wiredElement;
-    if (!el) return;
-
-    const handlers = {
-      onReady: () => onReady?.(),
-      onPlay: () => onPlay?.(),
-      onPlaying: () => onPlaying?.(),
-      onPause: () => onPause?.(),
-      onBuffering: () => onBuffering?.(),
-      onEnded: () => onEnded?.(),
-      onError: (event: CustomEvent<TDispatchedEventPayloads["onError"]>) => {
-        onError?.(event.detail);
-      },
-      onProgress: (event: CustomEvent<TDispatchedEventPayloads["onProgress"]>) => {
-        onProgress?.(event.detail);
-      },
-      onDurationChange: (event: CustomEvent<TDispatchedEventPayloads["onDurationChange"]>) => {
-        onDurationChange?.(event.detail);
-      },
-      onVolumeChange: (event: CustomEvent<TDispatchedEventPayloads["onVolumeChange"]>) => {
-        onVolumeChange?.(event.detail);
-      },
-      onMuteChange: (event: CustomEvent<TDispatchedEventPayloads["onMuteChange"]>) => {
-        onMuteChange?.(event.detail);
-      },
-      onPlaybackRateChange: (
-        event: CustomEvent<TDispatchedEventPayloads["onPlaybackRateChange"]>
-      ) => {
-        onPlaybackRateChange?.(event.detail);
-      },
-      onPlaybackQualityChange: (
-        event: CustomEvent<TDispatchedEventPayloads["onPlaybackQualityChange"]>
-      ) => {
-        onPlaybackQualityChange?.(event.detail);
-      },
-      onCued: () => onCued?.(),
-      onVisibleFrame: () => onVisibleFrame?.(),
-    };
-
-    Object.entries(handlers).forEach(([event, handler]) => {
-      el.addEventListener(event, handler as EventListener);
-    });
-
-    return () => {
-      Object.entries(handlers).forEach(([event, handler]) => {
-        el.removeEventListener(event, handler as EventListener);
-      });
-    };
-  }, [
-    wiredElement,
-    onReady,
-    onPlay,
-    onPlaying,
-    onPause,
-    onBuffering,
-    onEnded,
-    onError,
-    onProgress,
-    onDurationChange,
-    onVolumeChange,
-    onMuteChange,
-    onPlaybackRateChange,
-    onPlaybackQualityChange,
-    onCued,
-    onVisibleFrame,
-  ]);
-
-  // onTick for all player paths (embed custom elements and direct media URLs).
-  const playerMounted = Boolean(isClient && tagReady && src);
-  useOnTickInterval({
-    onTick,
-    tickRate,
-    resetKey: src,
-    enabled: playerMounted,
+  const latestProps = useRef(props);
+  useLayoutEffect(() => {
+    latestProps.current = props;
   });
 
-  const applyAttributesAndLoad = useCallback(
-    (el: EmbedPlayerRef, targetUrl: string) => {
-      if (!el || !(el instanceof HTMLElement) || !el.isConnected) return;
-      if (!targetUrl) return;
-      const targetIsHtmlPlayer = isMediaFileUrl(targetUrl);
-      const setOrRemove = (name: string, value: boolean) => {
-        if (el.getAttribute(name) !== String(value)) {
-          if (value) el.setAttribute(name, String(value));
-          else el.removeAttribute(name);
-        }
-      };
-      const setIfChanged = (name: string, value: string) => {
-        if (el.getAttribute(name) !== value) el.setAttribute(name, value);
-      };
-      const setSerializedConfig = (
-        name: string,
-        value: Record<string, number | string | undefined> | undefined
-      ) => {
-        const serialized = JSON.stringify(value ?? {});
+  // The players extend HTMLElement, so they can only be imported in the browser.
+  const [isReady, setIsReady] = useState(false);
+  useEffect(() => {
+    import("./registerEmbedElements.js")
+      .then(() => setIsReady(true))
+      .catch((error) => {
+        // eslint-disable-next-line no-console -- nothing plays without these modules
+        console.error("[ReactEmbedKit] Failed to load embed player modules:", error);
+      });
+  }, []);
 
-        if (serialized === "{}") {
-          if (el.hasAttribute(name)) el.removeAttribute(name);
-          return;
-        }
+  const isMediaFile = isMediaFileUrl(src);
+  const tagName = isMediaFile ? undefined : getProviderForUrl(src)?.tagName;
+  const isUnsupported = isReady && src !== "" && !isMediaFile && !tagName;
+  useEffect(() => {
+    if (isUnsupported) latestProps.current.onUnsupportedUrl?.(src);
+  }, [isUnsupported, src]);
 
-        setIfChanged(name, serialized);
-      };
+  const isTicking = isReady && src !== "" && Boolean(onTick) && tickRate > 0;
+  useEffect(() => {
+    if (!isTicking) return;
 
-      setIfChanged("autoplay", String(!!autoplay));
-      setIfChanged("muted", String(!!muted));
-      if (playing !== undefined) {
-        setIfChanged("playing", String(!!playing));
-      } else if (el.hasAttribute("playing")) {
-        el.removeAttribute("playing");
-      }
-      setIfChanged("captions", String(!!captions));
-      setIfChanged("annotations", String(!!annotations));
-      if (volume != null) setIfChanged("volume", String(volume));
-      if (tickRate != null) setIfChanged("tickRate", String(tickRate));
-      if (width != null) setIfChanged("width", String(width));
-      if (height != null) setIfChanged("height", String(height));
-      const normalizedStartSeconds = normalizeStartSeconds(startSeconds);
-      const youtubeConfig = {
-        ...config?.youtube,
-        ...(normalizedStartSeconds !== undefined ? { start: normalizedStartSeconds } : {}),
-      };
-      const dailymotionConfig = {
-        ...(normalizedStartSeconds !== undefined ? { startTime: normalizedStartSeconds } : {}),
-      };
+    const intervalId = setInterval(() => latestProps.current.onTick?.(), tickRate);
+    return () => clearInterval(intervalId);
+  }, [isTicking, tickRate, src]);
 
-      setSerializedConfig("youtube", youtubeConfig);
-      setSerializedConfig("vimeo", config?.vimeo);
-      setSerializedConfig("dailymotion", dailymotionConfig);
-      setIfChanged("src", targetUrl);
-
-      if (targetIsHtmlPlayer) {
-        setOrRemove("controls", controls);
-      } else {
-        setIfChanged("controls", String(controls));
-      }
-    },
-    [
-      autoplay,
-      muted,
-      playing,
-      controls,
-      captions,
-      annotations,
-      volume,
-      width,
-      height,
-      config,
-      startSeconds,
-      tickRate,
-    ]
-  );
-
-  const forwardPlayerRef = useCallback(
-    (el: EmbedPlayerRef) => {
-      if (typeof playerRef === "function") playerRef(el);
-      else if (playerRef && "current" in playerRef) {
-        (playerRef as { current: EmbedPlayerRef | null }).current = el;
-      }
-    },
+  const [element, setElement] = useState<EmbedVideoElement | null>(null);
+  const elementRef = useMemo(
+    () => mergeRefs([setElement, playerRef as React.Ref<unknown> | undefined]),
     [playerRef]
   );
 
-  const setEmbedRef = useCallback(
-    (el: EmbedPlayerRef) => {
-      (embedRef as { current: EmbedPlayerRef | null }).current = el;
-      setWiredElement(el instanceof HTMLElement ? el : null);
-      if (el && embedUrlRef.current) applyAttributesAndLoad(el, embedUrlRef.current);
-      forwardPlayerRef(el);
-    },
-    // embedUrl intentionally excluded: embedUrlRef.current is always current without
-    // causing the ref callback to cycle (null → el) on every URL change.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [applyAttributesAndLoad, forwardPlayerRef]
-  );
+  useEffect(() => {
+    if (!element) return;
 
+    const listeners = PLAYER_EVENTS.map((name) => {
+      const listener = (event: Event) => {
+        const callback = latestProps.current[name] as ((detail?: unknown) => void) | undefined;
+        const { detail } = event as CustomEvent;
+        if (detail === null || detail === undefined) callback?.();
+        else callback?.(detail);
+      };
+      element.addEventListener(name, listener);
+      return () => element.removeEventListener(name, listener);
+    });
+    return () => listeners.forEach((removeListener) => removeListener());
+  }, [element]);
+
+  const start = startSeconds && startSeconds >= 1 ? Math.floor(startSeconds) : undefined;
+  const youtubeConfig = serializeConfig(config?.youtube);
+  const vimeoConfig = serializeConfig(config?.vimeo);
   useLayoutEffect(() => {
-    if (embedUrl) applyAttributesAndLoad(embedRef.current, embedUrl);
-  }, [applyAttributesAndLoad, embedUrl]);
+    if (!element || !tagName) return;
 
-  if (!isClient || !tagReady) {
-    return <div />;
-  }
+    // eslint-disable-next-line no-param-reassign -- the element reads it when it creates its player
+    element.getStartSeconds = () => latestProps.current.getStartSeconds?.();
+    setAttribute(element, "autoplay", autoplay);
+    setAttribute(element, "muted", muted);
+    setAttribute(element, "playing", playing);
+    setAttribute(element, "captions", captions);
+    setAttribute(element, "annotations", annotations);
+    setAttribute(element, "controls", controls);
+    setAttribute(element, "volume", volume);
+    setAttribute(element, "youtube", youtubeConfig);
+    setAttribute(element, "vimeo", vimeoConfig);
+    setAttribute(element, "start", start);
+    setAttribute(element, "src", src);
+  }, [
+    element,
+    tagName,
+    autoplay,
+    muted,
+    playing,
+    captions,
+    annotations,
+    controls,
+    volume,
+    youtubeConfig,
+    vimeoConfig,
+    start,
+    src,
+  ]);
 
-  if (!src) return <div />;
+  if (!isReady || !src) return <div />;
 
-  if (isHtmlPlayer) {
-    return <HtmlPlayer {...htmlPlayerProps} ref={playerRef as React.Ref<HTMLMediaElement>} />;
+  if (isMediaFile) {
+    return <HtmlPlayer {...props} src={src} ref={playerRef as React.Ref<HTMLMediaElement>} />;
   }
 
   return (
     <div
       className={className}
-      style={{ position: "relative", width: "100%", ...(height != null ? { height } : {}), ...style }}
+      style={{
+        position: "relative",
+        width: "100%",
+        ...(height != null ? { height } : {}),
+        ...style,
+      }}
     >
-      {resolved &&
-        React.createElement(resolved.tagName, {
-          ref: setEmbedRef,
+      {tagName &&
+        React.createElement(tagName, {
+          ref: elementRef,
           style: { display: "block", width: "100%", height: "100%" },
         })}
     </div>

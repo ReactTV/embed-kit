@@ -26,7 +26,6 @@
     "globalThis": "writable"
   },
   "dependencies": {
-    "@lit/react": "^1.0.0",
     "react-merge-refs": "^3.0.2"
   },
   "peerDependencies": {
@@ -53,8 +52,9 @@
     "build:watch": "tsc --watch",
     "clean": "rm -rf dist",
     "prepare": "npm run build",
-    "prepublishOnly": "npm run clean && npm run build",
-    "test": "npm run build && concurrently \"npm run build:watch\" \"npx serve . --listen 3333\""
+    "prepublishOnly": "npm test && npm run clean && npm run build",
+    "test": "vitest run",
+    "test:pages": "npm run build && concurrently \"npm run build:watch\" \"npx serve . --listen 3333\""
   },
   "devDependencies": {
     "@types/react": "^19.2.14",
@@ -67,10 +67,12 @@
     "eslint-config-prettier": "^10.1.8",
     "eslint-import-resolver-typescript": "^4.4.4",
     "eslint-plugin-import": "^2.32.0",
+    "happy-dom": "^21.0.4",
     "prettier": "^3.8.1",
     "react": "^19.2.4",
     "react-dom": "^19.2.4",
-    "typescript": "^5.7.2"
+    "typescript": "^5.7.2",
+    "vitest": "^5.0.5"
   },
   "engines": {
     "node": ">=18"

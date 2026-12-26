@@ -1,220 +1,139 @@
-import React, { forwardRef, MediaHTMLAttributes, useEffect, useRef } from "react";
+import React, { forwardRef, useEffect, useMemo, useRef } from "react";
 import { mergeRefs } from "react-merge-refs";
 import { AUDIO_EXTENSIONS } from "./constants.js";
 import type { ReactEmbedKitProps } from "./ReactEmbedKit.js";
 
-interface VideoHTMLAttributes<T> extends MediaHTMLAttributes<T> {
-  height?: number | string | undefined;
-  playsInline?: boolean | undefined;
-  poster?: string | undefined;
-  width?: number | string | undefined;
-  disablePictureInPicture?: boolean | undefined;
-  disableRemotePlayback?: boolean | undefined;
-  onEnterPictureInPicture?: ((this: HTMLVideoElement, ev: Event) => void) | undefined;
-  onLeavePictureInPicture?: ((this: HTMLVideoElement, ev: Event) => void) | undefined;
-}
+export type HtmlPlayerProps = Omit<ReactEmbedKitProps, "ref" | "src"> & { src: string };
 
-export interface VideoElementProps extends React.DetailedHTMLProps<
-  VideoHTMLAttributes<HTMLVideoElement>,
-  HTMLVideoElement
-> {
-  playbackRate?: number;
-  volume?: number;
-  config?: Record<string, number | string | undefined>;
-}
+const SEEK_TOLERANCE_SECONDS = 0.25;
 
-export type HtmlPlayerProps = Omit<ReactEmbedKitProps, "ref">;
-
-const normalizeStartSeconds = (startSeconds: number | undefined): number | undefined => {
-  if (startSeconds == null || !Number.isFinite(startSeconds) || startSeconds <= 0) {
-    return undefined;
-  }
-
-  return Math.floor(startSeconds);
-};
-
-const seekToStartSeconds = (el: HTMLMediaElement, target: number) => {
-  if (el.readyState === 0) return;
-  if (Math.abs(el.currentTime - target) < 0.25) return;
-
-  try {
-    el.currentTime = target;
-  } catch {
-    // Seeking may fail until the media is seekable.
+/** Calls back once the element shows a frame, on `canplay` where the browser has no frame callback. */
+const onNextFrame = (media: HTMLMediaElement, callback: () => void) => {
+  if (media instanceof HTMLVideoElement && "requestVideoFrameCallback" in media) {
+    media.requestVideoFrameCallback(callback);
+  } else if (media.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
+    callback();
+  } else {
+    media.addEventListener("canplay", callback, { once: true });
   }
 };
 
-const hasRenderableFrame = (el: HTMLMediaElement) =>
-  !el.paused && el.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA;
+const HtmlPlayer = forwardRef<HTMLMediaElement, HtmlPlayerProps>((props, ref) => {
+  const {
+    src,
+    className,
+    style,
+    width,
+    height,
+    autoplay = false,
+    playing = false,
+    muted = false,
+    volume,
+    controls = false,
+    startSeconds,
+  } = props;
+  const Media = AUDIO_EXTENSIONS.test(src) ? "audio" : "video";
+  const mediaRef = useRef<HTMLMediaElement | null>(null);
+  const mergedRef = useMemo(() => mergeRefs([mediaRef, ref]), [ref]);
+  const getStartSecondsRef = useRef(props.getStartSeconds);
+  getStartSecondsRef.current = props.getStartSeconds;
 
-const scheduleVisibleFrame = (
-  el: HTMLMediaElement,
-  dispatchedRef: React.MutableRefObject<boolean>,
-  onVisibleFrame: () => void
-) => {
-  if (dispatchedRef.current) return;
+  const hasShownFrameRef = useRef(false);
+  /** After src changes, skip one pause() so autoPlay is not undone while playing is still false. */
+  const skipInitialPauseRef = useRef(false);
+  useEffect(() => {
+    skipInitialPauseRef.current = autoplay && !playing;
+    hasShownFrameRef.current = false;
+    // Only a new src starts over, so autoplay and playing are left out.
+  }, [src]);
 
-  const dispatch = () => {
-    if (dispatchedRef.current) return;
-    dispatchedRef.current = true;
-    onVisibleFrame();
-  };
+  const start = startSeconds && startSeconds >= 1 ? Math.floor(startSeconds) : undefined;
+  useEffect(() => {
+    const media = mediaRef.current;
+    if (!media || start === undefined) return;
 
-  const tryFallback = () => {
-    if (!hasRenderableFrame(el)) return false;
-    dispatch();
-    return true;
-  };
+    // Resolved once, so the `canplay` retry doesn't seek again to a position that has moved on.
+    let target: number | undefined;
+    const seekToStart = () => {
+      if (media.readyState === HTMLMediaElement.HAVE_NOTHING) return;
 
-  if ("requestVideoFrameCallback" in el && typeof el.requestVideoFrameCallback === "function") {
-    el.requestVideoFrameCallback(() => dispatch());
-    return;
-  }
-
-  if (!tryFallback()) {
-    const onCanPlay = () => {
-      tryFallback();
-      el.removeEventListener("canplay", onCanPlay);
+      target ??= getStartSecondsRef.current?.() ?? start;
+      if (Math.abs(media.currentTime - target) >= SEEK_TOLERANCE_SECONDS) {
+        media.currentTime = target;
+      }
     };
-    el.addEventListener("canplay", onCanPlay);
-  }
-};
+    media.addEventListener("loadedmetadata", seekToStart);
+    // Fallback when metadata is ready but the target time is not seekable yet.
+    media.addEventListener("canplay", seekToStart, { once: true });
+    seekToStart();
 
-const HtmlPlayer = forwardRef<HTMLMediaElement, HtmlPlayerProps>(
-  ({ playing, volume, muted, controls = false, autoplay, startSeconds, ...props }, ref) => {
-    const Media = AUDIO_EXTENSIONS.test(`${props.src}`) ? "audio" : "video";
-    const internalRef = useRef<HTMLMediaElement | null>(null);
-    const visibleFrameDispatchedRef = useRef(false);
-    /** After src changes, skip one pause() so autoPlay is not undone while playing is still false. */
-    const skipInitialPauseRef = useRef(false);
-    // Omit autoplay from spread so only camelCase autoPlay is passed to the DOM element
-    const {
-      onVolumeChange,
-      onProgress,
-      onDurationChange,
-      onError,
-      onReady,
-      onPlaybackRateChange,
-      onCued,
-      onPlay,
-      onPlaying,
-      onPause,
-      onEnded,
-      onBuffering,
-      onVisibleFrame,
-      onTick,
-      tickRate,
-      ...mediaProps
-    } = props as HtmlPlayerProps & { autoplay?: boolean };
-    const normalizedStartSeconds = normalizeStartSeconds(startSeconds);
+    return () => {
+      media.removeEventListener("loadedmetadata", seekToStart);
+      media.removeEventListener("canplay", seekToStart);
+    };
+  }, [src, start]);
 
-    useEffect(() => {
-      skipInitialPauseRef.current = !!(autoplay && playing === false);
-      visibleFrameDispatchedRef.current = false;
-    }, [props.src]);
+  useEffect(() => {
+    const media = mediaRef.current;
+    if (!media) return;
 
-    useEffect(() => {
-      const el = internalRef.current;
-      if (!el || normalizedStartSeconds == null) return;
+    if (playing) {
+      void media.play();
+    } else if (!skipInitialPauseRef.current) {
+      media.pause();
+    }
+    skipInitialPauseRef.current = false;
+  }, [playing, autoplay, src]);
 
-      const seek = () => seekToStartSeconds(el, normalizedStartSeconds);
+  useEffect(() => {
+    const media = mediaRef.current;
+    if (!media) return;
 
-      el.addEventListener("loadedmetadata", seek);
-      // Fallback when metadata is ready but the target time is not seekable yet.
-      el.addEventListener("canplay", seek, { once: true });
-      if (el.readyState >= 1) seek();
+    if (volume !== undefined) media.volume = Math.max(0, Math.min(1, volume / 100));
+    media.muted = muted;
+  }, [volume, muted]);
 
-      return () => {
-        el.removeEventListener("loadedmetadata", seek);
-        el.removeEventListener("canplay", seek);
-      };
-    }, [props.src, normalizedStartSeconds]);
+  const handlePlaying = (event: React.SyntheticEvent<HTMLMediaElement>) => {
+    props.onPlaying?.();
+    if (hasShownFrameRef.current) return;
 
-    useEffect(() => {
-      if (!internalRef.current) return;
+    onNextFrame(event.currentTarget, () => {
+      if (hasShownFrameRef.current) return;
+      hasShownFrameRef.current = true;
+      props.onVisibleFrame?.();
+    });
+  };
 
-      if (playing) {
-        internalRef.current.play();
-        skipInitialPauseRef.current = false;
-      } else {
-        if (skipInitialPauseRef.current) {
-          skipInitialPauseRef.current = false;
-          return;
-        }
-        internalRef.current.pause();
-      }
-    }, [playing, autoplay, props.src]);
-
-    useEffect(() => {
-      const el = internalRef.current;
-      if (!el) return;
-      if (volume != null) {
-        const v = Math.max(0, Math.min(1, volume / 100));
-        el.volume = v;
-      }
-      el.muted = !!muted;
-    }, [volume, muted]);
-
-    // Apply controls on mount so initial value is respected (spread alone can show controls when false on first paint)
-    useEffect(() => {
-      const el = internalRef.current;
-      if (!el) return;
-      el.controls = !!controls;
-    }, [controls]);
-
-    return (
-      <Media
-        {...mediaProps}
-        autoPlay={!!autoplay}
-        ref={mergeRefs([internalRef, ref]) as React.Ref<HTMLVideoElement & HTMLAudioElement>}
-        controls={controls || undefined}
-        onLoadedData={() => {
-          onReady?.();
-        }}
-        onPlay={() => {
-          onPlay?.();
-        }}
-        onPlaying={(e: React.SyntheticEvent<HTMLMediaElement, Event>) => {
-          onPlaying?.();
-          if (onVisibleFrame) {
-            scheduleVisibleFrame(e.currentTarget, visibleFrameDispatchedRef, onVisibleFrame);
-          }
-        }}
-        onWaiting={() => {
-          onBuffering?.();
-        }}
-        onPause={() => {
-          onPause?.();
-        }}
-        onEnded={() => {
-          onEnded?.();
-        }}
-        onVolumeChange={(e: React.SyntheticEvent<HTMLMediaElement, Event>) => {
-          const currentVolume = e.currentTarget?.volume;
-          if (currentVolume !== undefined) onVolumeChange?.(currentVolume * 100);
-        }}
-        onTimeUpdate={(e: React.SyntheticEvent<HTMLMediaElement, Event>) => {
-          const progress = e.currentTarget?.currentTime;
-          if (progress != null && Number.isFinite(progress)) onProgress?.(progress);
-        }}
-        onDurationChange={(e: React.SyntheticEvent<HTMLMediaElement, Event>) => {
-          const duration = e.currentTarget?.duration;
-          if (duration != null && Number.isFinite(duration)) onDurationChange?.(duration);
-        }}
-        onError={(e: React.SyntheticEvent<HTMLMediaElement, Event>) => {
-          const err = e.currentTarget?.error;
-          if (err) onError?.(err);
-        }}
-        onRateChange={(e: React.SyntheticEvent<HTMLMediaElement, Event>) => {
-          onPlaybackRateChange?.(e.currentTarget.playbackRate);
-        }}
-        onLoadedMetadata={() => {
-          onCued?.();
-        }}
-      />
-    );
-  }
-);
+  return (
+    <Media
+      ref={mergedRef as React.Ref<HTMLVideoElement & HTMLAudioElement>}
+      src={src}
+      className={className}
+      style={style}
+      {...(Media === "video" ? { width, height } : {})}
+      autoPlay={autoplay}
+      controls={controls}
+      onLoadedMetadata={() => props.onCued?.()}
+      onLoadedData={() => props.onReady?.()}
+      onPlay={() => props.onPlay?.()}
+      onPlaying={handlePlaying}
+      onWaiting={() => props.onBuffering?.()}
+      onPause={() => props.onPause?.()}
+      onEnded={() => props.onEnded?.()}
+      onVolumeChange={(event) => props.onVolumeChange?.(event.currentTarget.volume * 100)}
+      onTimeUpdate={(event) => props.onProgress?.(event.currentTarget.currentTime)}
+      onDurationChange={(event) => {
+        const { duration } = event.currentTarget;
+        if (Number.isFinite(duration)) props.onDurationChange?.(duration);
+      }}
+      onError={(event) => {
+        const { error } = event.currentTarget;
+        if (error) props.onError?.(error);
+      }}
+      onRateChange={(event) => props.onPlaybackRateChange?.(event.currentTarget.playbackRate)}
+    />
+  );
+});
 
 HtmlPlayer.displayName = "HtmlPlayer";
 

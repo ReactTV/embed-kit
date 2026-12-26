@@ -1,153 +1,88 @@
-import { DISPATCHED_EVENTS, TDispatchedEventPayloads } from "./player.types.js";
+import { createIframe } from "./createIframe.js";
+import type { TDispatchedEventPayloads } from "./player.types.js";
 
-export type TEmbedVideoElementOptions = {
-  autoplay: boolean;
-  progressInterval: number;
-  tickRate: number;
-  controls: boolean;
-  captions: boolean;
-  annotations: boolean;
-  relatedVideos: boolean;
-  muted: boolean;
-  config: {
-    youtube: Record<string, number | string | undefined>;
-    vimeo: Record<string, number | string | undefined>;
-    dailymotion: Record<string, number | string | undefined>;
-  };
-};
+export type TProviderConfig = Record<string, number | string | undefined>;
 
-const generateDefaultOptions = (): TEmbedVideoElementOptions => ({
-  autoplay: false,
-  progressInterval: 50,
-  tickRate: 100,
-  controls: true,
-  captions: false,
-  annotations: false,
-  relatedVideos: false,
-  muted: false,
-  config: {
-    youtube: {},
-    vimeo: {},
-    dailymotion: {},
-  },
-});
+type TEventDetail<TName extends keyof TDispatchedEventPayloads> =
+  TDispatchedEventPayloads[TName] extends void ? [] : [TDispatchedEventPayloads[TName]];
 
 /**
- * Class-based mimic of HTMLVideoElement. Providers can either (1) extend this
- * class and override play(), pause(), seek(), getters, etc., or (2) construct
- * it and call setPlayer(inner) when the inner player is ready.
+ * Mimics HTMLVideoElement over a provider's embed. A provider implements `open` and `unload`,
+ * sends commands to its player, and reports the player's state through the `update*` methods.
+ *
+ * Attributes set together cause one load, run in a microtask once they have all been applied.
  */
 export class EmbedVideoElement extends HTMLElement {
-  readonly src: string = "";
-  iframe: HTMLIFrameElement | null = null;
-  handleMessage: (event: MessageEvent) => void = () => {};
-
-  protected embedContainer: HTMLDivElement | null = null;
-
-  constructor() {
-    super();
-    const root = this.attachShadow({ mode: "open" });
-    const container = document.createElement("div");
-    container.style.cssText = "width:100%;height:100%;display:block;position:relative;";
-    root.appendChild(container);
-    this.embedContainer = container;
-  }
-
-  protected getEmbedContainer(): HTMLDivElement {
-    if (!this.embedContainer) throw new Error("EmbedVideoElement: embedContainer not initialized");
-    return this.embedContainer;
-  }
-
-  static observedAttributes: string[] = [
+  static observedAttributes = [
     "src",
-    "muted",
-    "playing",
-    "autoplay",
+    "start",
     "controls",
-    "captions",
-    "annotations",
-    "relatedVideos",
-    "volume",
-    "tickRate",
     "youtube",
     "vimeo",
-    "dailymotion",
+    "captions",
+    "muted",
+    "playing",
+    "volume",
   ];
 
-  protected options: TEmbedVideoElementOptions = generateDefaultOptions();
+  /** Read when the player is created, so time spent loading isn't lost. Falls back to `start`. */
+  getStartSeconds: (() => number | undefined) | undefined;
 
-  protected tickIntervalId: ReturnType<typeof setInterval> | undefined;
+  protected readonly embedContainer: HTMLDivElement;
 
-  protected playerState = {
-    isBuffering: false,
+  protected iframe: HTMLIFrameElement | null = null;
+
+  /** Changes whenever the player is torn down, so late callbacks can tell they are stale. */
+  protected loadId = 0;
+
+  protected state = {
     currentTime: 0,
     duration: 0,
     isPaused: true,
-    visibleFrameDispatched: false,
+    hasShownFrame: false,
     muted: false,
+    volume: 100,
     error: null as MediaError | null,
-    volume: 0.2,
-    playbackRate: 1,
-    playbackQuality: "small",
   };
 
-  loadInitialOptions(): void {
-    const attributes = this.getAttributes();
+  private isLoadScheduled = false;
 
-    this.options = {
-      autoplay: attributes.autoplay === "" || attributes.autoplay === "true",
-      progressInterval: attributes.progressInterval
-        ? parseInt(attributes.progressInterval, 10)
-        : 50,
-      tickRate: attributes.tickRate ? parseInt(attributes.tickRate, 10) : 100,
-      controls: attributes.controls === "true",
-      captions: attributes.captions === "true",
-      annotations: attributes.annotations === "true",
-      relatedVideos: attributes.relatedVideos === "true",
-      muted: attributes.muted === "true",
-      config: {
-        youtube: attributes.youtube ? JSON.parse(attributes.youtube) : {},
-        vimeo: attributes.vimeo ? JSON.parse(attributes.vimeo) : {},
-        dailymotion: attributes.dailymotion ? JSON.parse(attributes.dailymotion) : {},
-      },
-    };
+  private removeMessageListener: (() => void) | undefined;
+
+  constructor() {
+    super();
+    this.embedContainer = document.createElement("div");
+    this.embedContainer.style.cssText = "width:100%;height:100%;display:block;position:relative;";
+    this.attachShadow({ mode: "open" }).appendChild(this.embedContainer);
   }
 
-  load(): void {}
+  /** Creates the player for `src`. */
+  protected open(_src: string): void {}
 
-  protected clearTickInterval(): void {
-    if (this.tickIntervalId != null) {
-      clearInterval(this.tickIntervalId);
-      this.tickIntervalId = undefined;
-    }
+  /** Moves the existing player to `src`; returns false when it needs a new one. */
+  protected swap(_src: string): boolean {
+    return false;
   }
 
-  protected startTickInterval(): void {
-    this.clearTickInterval();
-    const rate = this.options.tickRate;
-    if (!Number.isFinite(rate) || rate <= 0) return;
-
-    this.tickIntervalId = setInterval(() => {
-      this.dispatchTickEvent();
-    }, rate);
+  /** Removes the player. */
+  protected unload(): void {
+    this.loadId += 1;
+    this.removeMessageListener?.();
+    this.removeMessageListener = undefined;
+    this.iframe?.remove();
+    this.iframe = null;
   }
 
-  connectedCallback(): void {
-    this.loadInitialOptions();
-    this.startTickInterval();
-  }
+  protected sendMuted(_muted: boolean): void {}
 
-  disconnectedCallback(): void {
-    this.clearTickInterval();
-  }
+  /** `volume` is 0-100. */
+  protected sendVolume(_volume: number): void {}
 
-  destroy(): void | Promise<void> {
-    this.clearTickInterval();
-    return Promise.resolve();
-  }
+  protected onCaptionsChange(): void {}
 
-  mute(): void | Promise<void> {
-    return Promise.resolve();
+  /** Whether a new player ignores `playing="false"` in favor of `autoplay`. */
+  protected shouldKeepAutoplay(): boolean {
+    return false;
   }
 
   play(): Promise<void> {
@@ -158,278 +93,194 @@ export class EmbedVideoElement extends HTMLElement {
     return Promise.resolve();
   }
 
-  seek(_seconds: number): void | Promise<void> {
-    return Promise.resolve();
+  seek(seconds: number): void {
+    this.state.currentTime = seconds;
   }
 
-  unmute(): void | Promise<void> {
-    return Promise.resolve();
+  load(): void {
+    const src = this.getAttribute("src") ?? "";
+    Object.assign(this.state, { currentTime: 0, duration: 0, hasShownFrame: false, error: null });
+    if (this.swap(src)) return;
+
+    this.unload();
+    this.open(src);
   }
 
-  get annotations(): boolean {
-    return this.options.annotations;
+  destroy(): void {
+    this.unload();
   }
 
-  set annotations(_value: boolean) {
-    this.options.annotations = _value;
+  connectedCallback(): void {
+    this.scheduleLoad();
   }
 
-  get autoplay(): boolean {
-    return this.options.autoplay;
+  disconnectedCallback(): void {
+    this.unload();
   }
 
-  set autoplay(_value: boolean) {
-    this.options.autoplay = _value;
-  }
-
-  get captions(): boolean {
-    return this.options.captions;
-  }
-
-  set captions(_value: boolean) {
-    this.options.captions = _value;
-  }
-
-  get controls(): boolean {
-    return this.options.controls;
-  }
-
-  set controls(_value: boolean) {
-    this.options.controls = _value;
-  }
-
-  get currentTime(): number {
-    return this.playerState.currentTime;
-  }
-
-  set currentTime(_seconds: number) {
-    //
-  }
-
-  get duration(): number {
-    return this.playerState.duration;
-  }
-
-  get error() {
-    return this.playerState.error;
-  }
-
-  set error(_value: MediaError | null) {
-    //
-  }
-
-  get muted(): boolean {
-    return this.playerState.muted;
-  }
-
-  set muted(_value: boolean) {
-    //
-  }
-
-  get paused(): boolean {
-    return this.playerState.isPaused;
-  }
-
-  get playing(): boolean {
-    return !this.playerState.isPaused;
-  }
-
-  set playing(_value: boolean) {
-    //
-  }
-
-  get relatedVideos(): boolean {
-    return this.options.relatedVideos;
-  }
-
-  set relatedVideos(_value: boolean) {
-    this.options.relatedVideos = _value;
-  }
-
-  get volume(): number {
-    return this.playerState.volume;
-  }
-
-  set volume(_value: number) {
-    //
-  }
-
-  dispatchReadyEvent() {
-    this.dispatchEvent(
-      new CustomEvent<TDispatchedEventPayloads["onReady"]>(DISPATCHED_EVENTS.ready)
-    );
-  }
-
-  dispatchErrorEvent(error: MediaError) {
-    this.dispatchEvent(
-      new CustomEvent<TDispatchedEventPayloads["onError"]>(DISPATCHED_EVENTS.error, {
-        detail: error,
-      })
-    );
-  }
-
-  dispatchPlayEvent() {
-    this.dispatchEvent(new CustomEvent<TDispatchedEventPayloads["onPlay"]>(DISPATCHED_EVENTS.play));
-  }
-
-  dispatchPlayingEvent() {
-    this.dispatchEvent(
-      new CustomEvent<TDispatchedEventPayloads["onPlaying"]>(DISPATCHED_EVENTS.playing)
-    );
-  }
-
-  dispatchPauseEvent() {
-    this.dispatchEvent(
-      new CustomEvent<TDispatchedEventPayloads["onPause"]>(DISPATCHED_EVENTS.pause)
-    );
-  }
-
-  dispatchBufferingEvent() {
-    this.dispatchEvent(
-      new CustomEvent<TDispatchedEventPayloads["onBuffering"]>(DISPATCHED_EVENTS.buffering)
-    );
-  }
-
-  dispatchEndedEvent() {
-    this.dispatchEvent(
-      new CustomEvent<TDispatchedEventPayloads["onEnded"]>(DISPATCHED_EVENTS.ended)
-    );
-  }
-
-  dispatchCuedEvent() {
-    this.dispatchEvent(new CustomEvent<TDispatchedEventPayloads["onCued"]>(DISPATCHED_EVENTS.cued));
-  }
-
-  dispatchVolumeChangeEvent(volume: TDispatchedEventPayloads["onVolumeChange"]) {
-    this.dispatchEvent(
-      new CustomEvent<TDispatchedEventPayloads["onVolumeChange"]>(DISPATCHED_EVENTS.volume, {
-        detail: volume,
-      })
-    );
-  }
-
-  dispatchMuteChangeEvent(muted: TDispatchedEventPayloads["onMuteChange"]) {
-    this.dispatchEvent(
-      new CustomEvent<TDispatchedEventPayloads["onMuteChange"]>(DISPATCHED_EVENTS.mute, {
-        detail: muted,
-      })
-    );
-  }
-
-  dispatchPlaybackRateChangeEvent(playbackRate: TDispatchedEventPayloads["onPlaybackRateChange"]) {
-    this.dispatchEvent(
-      new CustomEvent<TDispatchedEventPayloads["onPlaybackRateChange"]>(
-        DISPATCHED_EVENTS.playbackRateChange,
-        { detail: playbackRate }
-      )
-    );
-  }
-
-  dispatchPlaybackQualityChangeEvent(
-    playbackQuality: TDispatchedEventPayloads["onPlaybackQualityChange"]
-  ) {
-    this.dispatchEvent(
-      new CustomEvent<TDispatchedEventPayloads["onPlaybackQualityChange"]>(
-        DISPATCHED_EVENTS.playbackQualityChange,
-        { detail: playbackQuality }
-      )
-    );
-  }
-
-  dispatchDurationChangeEvent(duration: TDispatchedEventPayloads["onDurationChange"]) {
-    this.dispatchEvent(
-      new CustomEvent<TDispatchedEventPayloads["onDurationChange"]>(
-        DISPATCHED_EVENTS.durationchange,
-        {
-          detail: duration,
-        }
-      )
-    );
-  }
-
-  dispatchVisibleFrameEvent() {
-    this.dispatchEvent(
-      new CustomEvent<TDispatchedEventPayloads["onVisibleFrame"]>(DISPATCHED_EVENTS.visibleFrame)
-    );
-  }
-
-  /** Dispatch onVisibleFrame at most once per src/load. */
-  protected dispatchVisibleFrameOnce(): void {
-    if (this.playerState.visibleFrameDispatched) return;
-    this.playerState.visibleFrameDispatched = true;
-    this.dispatchVisibleFrameEvent();
-  }
-
-  dispatchProgressEvent(progress: TDispatchedEventPayloads["onProgress"]) {
-    this.dispatchEvent(
-      new CustomEvent<TDispatchedEventPayloads["onProgress"]>(DISPATCHED_EVENTS.progress, {
-        detail: progress,
-      })
-    );
-  }
-
-  dispatchTickEvent() {
-    this.dispatchEvent(
-      new CustomEvent<TDispatchedEventPayloads["onTick"]>(DISPATCHED_EVENTS.tick)
-    );
-  }
-
-  attributeChangedCallback(name: string, oldValue: string, newValue: string): void {
+  attributeChangedCallback(name: string, oldValue: string | null, newValue: string | null): void {
     if (oldValue === newValue) return;
-
-    if (name === "src") {
-      this.playerState.visibleFrameDispatched = false;
-      this.load();
-    }
-
-    if (name === "youtube" || name === "vimeo" || name === "dailymotion") {
-      this.loadInitialOptions();
-      if (this.hasAttribute("src")) {
-        this.load();
-      }
-    }
 
     if (name === "muted") {
       this.muted = newValue === "true";
-    }
-
-    if (name === "playing") {
+    } else if (name === "playing") {
       this.playing = newValue === "true";
-    }
-
-    if (name === "volume") {
-      this.volume = parseFloat(newValue);
-    }
-
-    if (name === "autoplay") {
-      this.autoplay = newValue === "true";
-    }
-
-    if (name === "controls") {
-      this.controls = newValue === "true";
-    }
-
-    if (name === "captions") {
-      this.captions = newValue === "true";
-    }
-
-    if (name === "annotations") {
-      this.annotations = newValue === "true";
-    }
-
-    if (name === "relatedVideos") {
-      this.relatedVideos = newValue === "true";
-    }
-
-    if (name === "tickRate") {
-      this.loadInitialOptions();
-      this.startTickInterval();
+    } else if (name === "volume") {
+      if (newValue !== null) this.volume = parseFloat(newValue);
+    } else if (name === "captions") {
+      this.onCaptionsChange();
+    } else {
+      this.scheduleLoad();
     }
   }
 
-  protected getAttributes = () =>
-    Array.from(this.attributes).reduce<Record<string, string>>((acc, attr) => {
-      acc[attr.name] = attr.value;
-      return acc;
-    }, {});
+  protected scheduleLoad(): void {
+    if (this.isLoadScheduled || !this.isConnected) return;
+
+    this.isLoadScheduled = true;
+    queueMicrotask(() => {
+      this.isLoadScheduled = false;
+      if (this.isConnected) this.load();
+    });
+  }
+
+  protected isOn(attribute: string): boolean {
+    const value = this.getAttribute(attribute);
+    return value === "true" || value === "";
+  }
+
+  protected getProviderConfig(attribute: "youtube" | "vimeo"): TProviderConfig {
+    const config = this.getAttribute(attribute);
+    return config ? JSON.parse(config) : {};
+  }
+
+  protected resolveStartSeconds(): number | undefined {
+    const start = this.getStartSeconds?.() ?? Number(this.getAttribute("start"));
+    return Number.isFinite(start) && start > 0 ? start : undefined;
+  }
+
+  protected openIframe(
+    src: string,
+    messages?: { origin: string; onMessage: (data: unknown) => void }
+  ): HTMLIFrameElement {
+    const iframe = createIframe(src);
+    if (messages) {
+      const handleMessage = ({ source, origin, data }: MessageEvent) => {
+        if (source === iframe.contentWindow && origin === messages.origin) messages.onMessage(data);
+      };
+      window.addEventListener("message", handleMessage);
+      this.removeMessageListener = () => window.removeEventListener("message", handleMessage);
+    }
+
+    this.iframe = iframe;
+    this.embedContainer.appendChild(iframe);
+    return iframe;
+  }
+
+  /** Sends the player the values set before it existed, then announces it. */
+  protected handlePlayerReady(): void {
+    if (this.hasAttribute("volume")) this.sendVolume(this.state.volume);
+    if (this.hasAttribute("muted")) this.sendMuted(this.isOn("muted"));
+    if (this.hasAttribute("playing") && !this.shouldKeepAutoplay()) {
+      this.playing = this.isOn("playing");
+    }
+    this.emit("onReady");
+  }
+
+  protected emit<TName extends keyof TDispatchedEventPayloads>(
+    name: TName,
+    ...[detail]: TEventDetail<TName>
+  ): void {
+    this.dispatchEvent(new CustomEvent(name, { detail }));
+  }
+
+  protected emitVisibleFrameOnce(): void {
+    if (this.state.hasShownFrame) return;
+    this.state.hasShownFrame = true;
+    this.emit("onVisibleFrame");
+  }
+
+  protected updateTime(seconds: number): void {
+    this.state.currentTime = seconds;
+    this.emit("onProgress", seconds);
+  }
+
+  protected updateDuration(duration: number | undefined): void {
+    if (duration === undefined || duration === this.state.duration) return;
+    this.state.duration = duration;
+    this.emit("onDurationChange", duration);
+  }
+
+  protected updateMuted(muted: boolean | undefined): void {
+    if (muted === undefined || muted === this.state.muted) return;
+    this.state.muted = muted;
+    this.emit("onMuteChange", muted);
+  }
+
+  /** `volume` is 0-100. */
+  protected updateVolume(volume: number | undefined): void {
+    if (volume === undefined || Number.isNaN(volume) || volume === this.state.volume) return;
+    this.state.volume = volume;
+    this.emit("onVolumeChange", volume);
+  }
+
+  protected reportError(message: string, code = 0): void {
+    this.state.error = { code, message } as MediaError;
+    this.emit("onError", this.state.error);
+  }
+
+  mute(): void {
+    this.muted = true;
+  }
+
+  unmute(): void {
+    this.muted = false;
+  }
+
+  get playing(): boolean {
+    return !this.paused;
+  }
+
+  set playing(isPlaying: boolean) {
+    void (isPlaying ? this.play() : this.pause());
+  }
+
+  get paused(): boolean {
+    return this.state.isPaused;
+  }
+
+  get currentTime(): number {
+    return this.state.currentTime;
+  }
+
+  set currentTime(seconds: number) {
+    this.seek(seconds);
+  }
+
+  get duration(): number {
+    return this.state.duration;
+  }
+
+  get muted(): boolean {
+    return this.state.muted;
+  }
+
+  set muted(muted: boolean) {
+    this.updateMuted(muted);
+    this.sendMuted(muted);
+  }
+
+  /** 0-100. */
+  get volume(): number {
+    return this.state.volume;
+  }
+
+  set volume(volume: number) {
+    this.updateVolume(Math.max(0, Math.min(100, volume)));
+    this.sendVolume(this.state.volume);
+  }
+
+  get error(): MediaError | null {
+    return this.state.error;
+  }
 }

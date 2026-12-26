@@ -1,27 +1,4 @@
-export interface IEmbedProgressEvent {
-  target: { currentTime: number };
-  detail: number;
-}
-
-export const DISPATCHED_EVENTS = {
-  ready: "onReady",
-  play: "onPlay",
-  playing: "onPlaying",
-  pause: "onPause",
-  buffering: "onBuffering",
-  ended: "onEnded",
-  error: "onError",
-  progress: "onProgress",
-  durationchange: "onDurationChange",
-  mute: "onMuteChange",
-  volume: "onVolumeChange",
-  playbackRateChange: "onPlaybackRateChange",
-  playbackQualityChange: "onPlaybackQualityChange",
-  cued: "onCued",
-  visibleFrame: "onVisibleFrame",
-  tick: "onTick",
-};
-
+/** The value each player event carries; `void` for events that carry nothing. */
 export type TDispatchedEventPayloads = {
   onReady: void;
   onPlay: void;
@@ -38,10 +15,8 @@ export type TDispatchedEventPayloads = {
   onPlaybackRateChange: number;
   onPlaybackQualityChange: string;
   onVisibleFrame: void;
-  onTick: void;
 };
 
-/** Detail type for each dispatched event. Use `undefined` for events with no payload. */
 export interface IDispatchedEventCallbacks {
   onReady?: () => void;
   onPlay?: () => void;
@@ -50,29 +25,22 @@ export interface IDispatchedEventCallbacks {
   onPause?: () => void;
   onBuffering?: () => void;
   onEnded?: () => void;
-  onError?: (error: TDispatchedEventPayloads["onError"]) => void;
-  onProgress?: (progress: TDispatchedEventPayloads["onProgress"]) => void;
-  onDurationChange?: (duration: TDispatchedEventPayloads["onDurationChange"]) => void;
-  onMuteChange?: (mute: TDispatchedEventPayloads["onMuteChange"]) => void;
-  onVolumeChange?: (volume: TDispatchedEventPayloads["onVolumeChange"]) => void;
-  onPlaybackRateChange?: (playbackRate: TDispatchedEventPayloads["onPlaybackRateChange"]) => void;
-  onPlaybackQualityChange?: (
-    playbackQuality: TDispatchedEventPayloads["onPlaybackQualityChange"]
-  ) => void;
+  onError?: (error: MediaError) => void;
+  /** Playback position in seconds. */
+  onProgress?: (progress: number) => void;
+  onDurationChange?: (duration: number) => void;
+  onMuteChange?: (muted: boolean) => void;
+  /** 0-100. */
+  onVolumeChange?: (volume: number) => void;
+  onPlaybackRateChange?: (playbackRate: number) => void;
+  onPlaybackQualityChange?: (playbackQuality: string) => void;
   onCued?: () => void;
-  /**
-   * Fires once per src/load when playback is presenting frames to the user.
-   * Normalizes HTML5 `requestVideoFrameCallback` (direct media), the `playing`
-   * event (Vimeo, Dailymotion), and provider-specific equivalents elsewhere.
-   */
+  /** Fires once per load, when the player is showing frames. */
   onVisibleFrame?: () => void;
-  /** Recurring callback on `tickRate` interval while the player is mounted. */
-  onTick?: () => void;
 }
 
 /**
- * Public ref type for embed players. Typed as HTMLVideoElement so consuming apps
- * can use the ref like a native video element (play, pause, currentTime, etc.),
- * matching react-player and media-elements behavior.
+ * Typed as HTMLVideoElement so apps can use the ref like a native video element
+ * (play, pause, currentTime, etc.) whichever provider is behind it.
  */
 export type EmbedPlayerRef = HTMLVideoElement | null;

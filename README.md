@@ -49,6 +49,14 @@ The `prepare` script runs on install and builds `dist/` so consumers get a worki
 - **`npm run build`** — Compile TypeScript to `dist/`
 - **`prepare`** — Runs on `npm install`; builds the package so consumers get a working `dist/`
 - **`npm run clean`** — Remove `dist/`
+- **`npm test`** — Run the unit tests
+
+## How loading works
+
+- Attributes set together (`src`, `start`, `controls`, provider config) cause one load.
+- YouTube keeps its player between videos, whatever their start times. It only creates a new one when a setting fixed at creation changes: controls, captions, annotations or `config.youtube`.
+- `startSeconds` sets where a video starts, and a new value loads it again. For live timelines, also pass `getStartSeconds`: it's read when the player is created, so loading time isn't lost.
+- YouTube, Dailymotion, Vimeo and Twitch VODs take the start position when they load. Media files seek once their metadata is in. TikTok has no start option.
 
 ## Development
 
@@ -56,10 +64,10 @@ Source lives in `src/`. The build outputs to `dist/` with the same structure.
 
 ## Test pages
 
-Each provider has its own test page in its package: `src/youtube/test.html`, `src/twitch/test.html`, etc. To run the test server (builds then serves):
+Each provider has its own test page: `src/elements/youtube/test.html`, `src/elements/twitch/test.html`, etc. `test/react-embed-kit.html` plays any URL through `ReactEmbedKit`. To build and serve them:
 
 ```bash
-npm run test
+npm run test:pages
 ```
 
-Open the URL shown (e.g. `http://localhost:3000/test/` for the index, or `http://localhost:3000/src/youtube/test.html` for YouTube).
+Then open `http://localhost:3333/test/`.
