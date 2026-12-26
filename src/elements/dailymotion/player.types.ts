@@ -1,12 +1,12 @@
 /** Event names from `window.dailymotion.events`, limited to the ones the player listens to. */
 export interface DailymotionEvents {
   PLAYER_ERROR: string;
+  PLAYER_PLAYBACKPERMISSION: string;
   PLAYER_VOLUMECHANGE: string;
   VIDEO_BUFFERING: string;
   VIDEO_DURATIONCHANGE: string;
   VIDEO_END: string;
   VIDEO_PAUSE: string;
-  VIDEO_PLAY: string;
   VIDEO_PLAYING: string;
   VIDEO_SEEKEND: string;
   VIDEO_TIMECHANGE: string;
@@ -17,6 +17,7 @@ export interface DailymotionEvents {
 /** @see https://developers.dailymotion.com/reference/web-sdk-player-events */
 export interface DailymotionPlayerState {
   playerIsMuted?: boolean;
+  playerIsPlaybackAllowed?: boolean;
   /** 0-1. */
   playerVolume?: number;
   videoDuration?: number;

@@ -1,6 +1,7 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { mergeRefs } from "react-merge-refs";
 import type { EmbedVideoElement, TProviderConfig } from "../elements/_base/EmbedVideoElement.js";
+import { createPlayerError } from "../elements/_base/createPlayerError.js";
 import type { EmbedPlayerRef, IDispatchedEventCallbacks } from "../elements/_base/player.types.js";
 import { isMediaFileUrl } from "./constants.js";
 import HtmlPlayer from "./HtmlPlayer.js";
@@ -55,8 +56,6 @@ export type ReactEmbedKitProps = IDispatchedEventCallbacks & {
   /** Called every `tickRate` ms (100 by default) while a player is mounted. */
   onTick?: () => void;
   tickRate?: number;
-  /** Called when `src` matches no provider and isn't a media file; nothing renders. */
-  onUnsupportedUrl?: (url: string) => void;
 };
 
 const setAttribute = (
@@ -105,8 +104,7 @@ export function ReactEmbedKit(props: ReactEmbedKitProps): React.ReactElement {
     import("./registerEmbedElements.js")
       .then(() => setIsReady(true))
       .catch((error) => {
-        // eslint-disable-next-line no-console -- nothing plays without these modules
-        console.error("[ReactEmbedKit] Failed to load embed player modules:", error);
+        latestProps.current.onError?.(createPlayerError("network", String(error)));
       });
   }, []);
 
@@ -114,7 +112,8 @@ export function ReactEmbedKit(props: ReactEmbedKitProps): React.ReactElement {
   const tagName = isMediaFile ? undefined : getProviderForUrl(src)?.tagName;
   const isUnsupported = isReady && src !== "" && !isMediaFile && !tagName;
   useEffect(() => {
-    if (isUnsupported) latestProps.current.onUnsupportedUrl?.(src);
+    if (!isUnsupported) return;
+    latestProps.current.onError?.(createPlayerError("unsupported", `No player for ${src}`));
   }, [isUnsupported, src]);
 
   const isTicking = isReady && src !== "" && Boolean(onTick) && tickRate > 0;
@@ -130,22 +129,6 @@ export function ReactEmbedKit(props: ReactEmbedKitProps): React.ReactElement {
     () => mergeRefs([setElement, playerRef as React.Ref<unknown> | undefined]),
     [playerRef]
   );
-
-  useEffect(() => {
-    if (!element) return;
-
-    const listeners = PLAYER_EVENTS.map((name) => {
-      const listener = (event: Event) => {
-        const callback = latestProps.current[name] as ((detail?: unknown) => void) | undefined;
-        const { detail } = event as CustomEvent;
-        if (detail === null || detail === undefined) callback?.();
-        else callback?.(detail);
-      };
-      element.addEventListener(name, listener);
-      return () => element.removeEventListener(name, listener);
-    });
-    return () => listeners.forEach((removeListener) => removeListener());
-  }, [element]);
 
   const start = startSeconds && startSeconds >= 1 ? Math.floor(startSeconds) : undefined;
   const youtubeConfig = serializeConfig(config?.youtube);
@@ -181,6 +164,23 @@ export function ReactEmbedKit(props: ReactEmbedKitProps): React.ReactElement {
     start,
     src,
   ]);
+
+  // In the layout phase, so nothing the first load reports is missed.
+  useLayoutEffect(() => {
+    if (!element) return;
+
+    const listeners = PLAYER_EVENTS.map((name) => {
+      const listener = (event: Event) => {
+        const callback = latestProps.current[name] as ((detail?: unknown) => void) | undefined;
+        const { detail } = event as CustomEvent;
+        if (detail === null || detail === undefined) callback?.();
+        else callback?.(detail);
+      };
+      element.addEventListener(name, listener);
+      return () => element.removeEventListener(name, listener);
+    });
+    return () => listeners.forEach((removeListener) => removeListener());
+  }, [element]);
 
   if (!isReady || !src) return <div />;
 

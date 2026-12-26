@@ -1,10 +1,14 @@
-import { defineEmbedElement, EmbedVideoElement } from "../_base/index.js";
+import {
+  createPlayerError,
+  defineEmbedElement,
+  EmbedVideoElement,
+  type TPlaybackStatus,
+} from "../_base/index.js";
 import {
   EMBED_ORIGIN,
   EmbedEvents,
   NS_EMBED,
   NS_PLAYER_PROXY,
-  isPausedPlaybackState,
   PlaybackState,
   PlayerCommands,
   REGEX_CHANNEL,
@@ -13,6 +17,16 @@ import {
   REGEX_VIDEO,
 } from "./constants.js";
 import type { ITwitchUpdateStateParams, TTwitchMessage } from "./player.types.js";
+
+/** `Ready` is left out: it comes before the first play. */
+const PLAYBACK_STATUSES: Record<string, TPlaybackStatus> = {
+  [PlaybackState.BUFFERING]: "buffering",
+  [PlaybackState.ENDED]: "ended",
+  // Also reported when playback stalls, for example when the browser blocks it.
+  [PlaybackState.IDLE]: "paused",
+  [PlaybackState.PAUSED]: "paused",
+  [PlaybackState.PLAYING]: "playing",
+};
 
 /** Twitch's `time` format, e.g. `1h2m3s`. */
 const formatTwitchTime = (seconds: number) =>
@@ -34,14 +48,14 @@ const getEmbedUrl = (src: string, startSeconds: number | undefined): string | un
 
 class TwitchEmbedPlayer extends EmbedVideoElement {
   protected override open(src: string): void {
-    const embedUrl = getEmbedUrl(src, this.resolveStartSeconds());
-    if (!embedUrl) return;
+    const embedUrl = getEmbedUrl(src, this.takeStartSeconds());
+    if (!embedUrl) throw createPlayerError("unsupported", "Not a Twitch URL");
 
     const params = new URLSearchParams({
       parent: window.location.hostname,
       controls: String(this.isOn("controls")),
-      autoplay: String(this.isOn("autoplay")),
-      muted: String(this.isOn("muted")),
+      autoplay: String(Boolean(this.shouldPlay)),
+      muted: String(this.muted),
     });
     this.openIframe(`${embedUrl}&${params}`, {
       origin: EMBED_ORIGIN,
@@ -49,7 +63,7 @@ class TwitchEmbedPlayer extends EmbedVideoElement {
     });
   }
 
-  private send(command: number, params?: number | boolean): void {
+  private post(command: number, params?: number | boolean): void {
     this.iframe?.contentWindow?.postMessage(
       { eventName: command, params, namespace: NS_PLAYER_PROXY },
       EMBED_ORIGIN
@@ -69,72 +83,59 @@ class TwitchEmbedPlayer extends EmbedVideoElement {
         this.handlePlayerReady();
         break;
       case EmbedEvents.ERROR:
-        this.reportError(message.params?.message ?? "Twitch embed error");
+        this.reportError(
+          createPlayerError("unknown", message.params?.message ?? "Twitch embed error")
+        );
         break;
       case EmbedEvents.SEEK:
         this.updateTime(message.params.position);
         break;
-      case EmbedEvents.PLAY:
       case EmbedEvents.PLAYING:
-      case EmbedEvents.VIDEO_PLAY:
-        this.state.isPaused = false;
-        this.emit("onPlay");
+        this.reportPlayback("playing");
         break;
       case EmbedEvents.PLAYBACK_BLOCKED:
-        this.updatePaused(true);
+        this.reportPlayBlocked();
         break;
     }
-  }
-
-  private updatePaused(isPaused: boolean): void {
-    if (isPaused && !this.state.isPaused) this.emit("onPause");
-    this.state.isPaused = isPaused;
   }
 
   private handleStateUpdate(params: ITwitchUpdateStateParams): void {
     const { playback, currentTime, duration, muted, volume } = params;
-    this.updatePaused(isPausedPlaybackState(playback));
-    if (playback === PlaybackState.BUFFERING) this.emit("onBuffering");
-    if (playback === PlaybackState.PLAYING) {
-      this.emit("onPlaying");
-      this.emitVisibleFrameOnce();
-    }
-    if (playback === PlaybackState.ENDED) this.emit("onEnded");
+    const status = PLAYBACK_STATUSES[playback];
+    if (status) this.reportPlayback(status);
+    if (status === "playing") this.emitVisibleFrameOnce();
 
     this.updateDuration(duration);
     this.updateMuted(muted);
-    // Twitch reports 0-1.
-    this.updateVolume(volume === undefined ? undefined : Math.round(volume * 100));
+    // Twitch reports 0-1, and its viewer's saved volume while muted.
+    if (volume !== undefined && !muted) this.updateVolume(volume * 100);
     this.updateTime(currentTime);
   }
 
   protected override onCaptionsChange(): void {
-    this.send(
+    this.post(
       this.isOn("captions") ? PlayerCommands.ENABLE_CAPTIONS : PlayerCommands.DISABLE_CAPTIONS
     );
   }
 
-  override play(): Promise<void> {
-    this.send(PlayerCommands.PLAY);
-    return Promise.resolve();
+  protected override sendPlay(): void {
+    this.post(PlayerCommands.PLAY);
   }
 
-  override pause(): Promise<void> {
-    this.send(PlayerCommands.PAUSE);
-    return Promise.resolve();
+  protected override sendPause(): void {
+    this.post(PlayerCommands.PAUSE);
   }
 
-  override seek(seconds: number): void {
-    super.seek(seconds);
-    this.send(PlayerCommands.SEEK, seconds);
+  protected override sendSeek(seconds: number): void {
+    this.post(PlayerCommands.SEEK, seconds);
   }
 
   protected override sendMuted(muted: boolean): void {
-    this.send(PlayerCommands.SET_MUTED, muted);
+    this.post(PlayerCommands.SET_MUTED, muted);
   }
 
   protected override sendVolume(volume: number): void {
-    this.send(PlayerCommands.SET_VOLUME, volume / 100);
+    this.post(PlayerCommands.SET_VOLUME, volume / 100);
   }
 }
 

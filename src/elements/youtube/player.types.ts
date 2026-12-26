@@ -23,6 +23,7 @@ export interface YTOptions {
   events?: {
     onReady?: (event: { target: YTPlayer }) => void;
     onStateChange?: (event: { data: number }) => void;
+    onAutoplayBlocked?: (event: { target: YTPlayer }) => void;
     onError?: (event: { data: number }) => void;
     onPlaybackQualityChange?: (event: { data: string }) => void;
     onPlaybackRateChange?: (event: { data: number }) => void;

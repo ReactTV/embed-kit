@@ -1,4 +1,9 @@
-import { defineEmbedElement, EmbedVideoElement, loadScript } from "../_base/index.js";
+import {
+  createPlayerError,
+  defineEmbedElement,
+  EmbedVideoElement,
+  loadScript,
+} from "../_base/index.js";
 import { REGEX_VIDEO, REGEX_SHORT, REGEX_EMBED } from "./constants.js";
 import type { DailymotionPlayer } from "./player.types.js";
 
@@ -34,37 +39,32 @@ class DailymotionEmbedPlayer extends EmbedVideoElement {
     return mountId;
   }
 
-  protected override open(src: string): void {
+  protected override async open(src: string): Promise<void> {
     const video = ID_PATTERNS.map((pattern) => src.match(pattern)?.[1]).find(Boolean);
-    if (!video) return;
+    if (!video) throw createPlayerError("unsupported", "Not a Dailymotion video URL");
 
     const mountId = this.mountPlayerRoot();
     const { loadId } = this;
-    void loadDailymotionSdk()
-      .then(() => {
-        if (loadId !== this.loadId) return undefined;
+    await loadDailymotionSdk();
+    if (loadId !== this.loadId) return;
 
-        const startTime = this.resolveStartSeconds();
-        return window.dailymotion!.createPlayer(mountId, {
-          video,
-          params: {
-            ...(this.isOn("autoplay") ? { autoplay: true } : {}),
-            ...(this.isOn("controls") ? {} : { controls: false }),
-            ...(startTime === undefined ? {} : { startTime: Math.floor(startTime) }),
-          },
-        });
-      })
-      .then((player) => {
-        if (!player) return;
-        if (loadId !== this.loadId) {
-          player.destroy();
-          return;
-        }
+    const startTime = this.takeStartSeconds();
+    const player = await window.dailymotion!.createPlayer(mountId, {
+      video,
+      params: {
+        ...(this.shouldPlay ? { autoplay: true } : {}),
+        ...(this.controls ? {} : { controls: false }),
+        ...(startTime === undefined ? {} : { startTime: Math.floor(startTime) }),
+      },
+    });
+    if (loadId !== this.loadId) {
+      player.destroy();
+      return;
+    }
 
-        this.player = player;
-        this.listenToPlayer(player);
-        this.handlePlayerReady();
-      });
+    this.player = player;
+    this.listenToPlayer(player);
+    this.handlePlayerReady();
   }
 
   protected override unload(): void {
@@ -76,28 +76,23 @@ class DailymotionEmbedPlayer extends EmbedVideoElement {
 
   private listenToPlayer(player: DailymotionPlayer): void {
     const { events } = window.dailymotion!;
-    const reportPlaybackError = () => this.reportError("Dailymotion playback error");
+    const reportPlaybackError = () =>
+      this.reportError(createPlayerError("unknown", "Dailymotion playback error"));
     player.on(events.PLAYER_ERROR, reportPlaybackError);
     if (events.VIDEO_ERROR) player.on(events.VIDEO_ERROR, reportPlaybackError);
 
-    player.on(events.VIDEO_PLAY, () => {
-      this.state.isPaused = false;
-      this.emit("onPlay");
-    });
     player.on(events.VIDEO_PLAYING, () => {
-      this.emit("onPlaying");
+      this.reportPlayback("playing");
       this.emitVisibleFrameOnce();
     });
-    player.on(events.VIDEO_PAUSE, () => {
-      this.state.isPaused = true;
-      this.emit("onPause");
+    player.on(events.VIDEO_PAUSE, () => this.reportPlayback("paused"));
+    player.on(events.VIDEO_BUFFERING, () => this.reportPlayback("buffering"));
+    player.on(events.VIDEO_END, () => this.reportPlayback("ended"));
+    player.on(events.PLAYER_PLAYBACKPERMISSION, (state) => {
+      if (state?.playerIsPlaybackAllowed === false) this.reportPlayBlocked();
     });
-    player.on(events.VIDEO_BUFFERING, () => this.emit("onBuffering"));
-    player.on(events.VIDEO_END, () => this.emit("onEnded"));
-    player.on(events.VIDEO_SEEKEND, (state) => this.updateTime(state?.videoTime ?? 0));
-    player.on(events.VIDEO_TIMECHANGE, (state) =>
-      this.updateTime(state?.videoTime ?? this.state.currentTime)
-    );
+    player.on(events.VIDEO_SEEKEND, (state) => this.updateTime(state?.videoTime));
+    player.on(events.VIDEO_TIMECHANGE, (state) => this.updateTime(state?.videoTime));
     player.on(events.VIDEO_DURATIONCHANGE, (state) => this.updateDuration(state?.videoDuration));
     player.on(events.PLAYER_VOLUMECHANGE, (state) => {
       this.updateMuted(state?.playerIsMuted);
@@ -105,19 +100,16 @@ class DailymotionEmbedPlayer extends EmbedVideoElement {
     });
   }
 
-  override play(): Promise<void> {
+  protected override sendPlay(): void {
     this.player?.play();
-    return Promise.resolve();
   }
 
-  override pause(): Promise<void> {
+  protected override sendPause(): void {
     this.player?.pause();
-    return Promise.resolve();
   }
 
-  override seek(seconds: number): void {
-    super.seek(seconds);
-    void this.player?.seek(seconds);
+  protected override sendSeek(seconds: number): void | Promise<void> {
+    return this.player?.seek(seconds);
   }
 
   protected override sendMuted(muted: boolean): void {

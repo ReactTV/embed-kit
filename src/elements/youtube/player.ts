@@ -1,10 +1,24 @@
-import { defineEmbedElement, EmbedVideoElement, loadScript } from "../_base/index.js";
+import {
+  createPlayerError,
+  defineEmbedElement,
+  EmbedVideoElement,
+  loadScript,
+  type TPlayerErrorReason,
+} from "../_base/index.js";
 import { parseYouTubeUrl } from "./helpers/parseYouTubeUrl.js";
 import type { YTPlayer } from "./player.types.js";
 import { YT_PLAYER_STATE } from "./player.types.js";
 
 const VISIBLE_FRAME_POLL_MS = 50;
 const VISIBLE_FRAME_MAX_POLLS = 100;
+
+const ERROR_REASONS: Record<number, TPlayerErrorReason> = {
+  2: "unavailable",
+  5: "unplayable",
+  100: "unavailable",
+  101: "embedDisabled",
+  150: "embedDisabled",
+};
 
 const loadYouTubeApi = (): Promise<void> =>
   loadScript("https://www.youtube.com/iframe_api", {
@@ -29,10 +43,8 @@ class YouTubeEmbedPlayer extends EmbedVideoElement {
   /** The settings `api` was created with; YouTube can't change them afterwards. */
   private createdSettings = "";
 
-  /** From asking the player for another video until that video plays; it still reports the old one. */
-  private isSwapping = false;
-
-  private hasAnnouncedPlay = false;
+  /** YouTube starts playing when a video that hasn't started, or has ended, is moved. */
+  private shouldPauseAfterSeek = false;
 
   private framePollId: ReturnType<typeof setInterval> | undefined;
 
@@ -49,7 +61,7 @@ class YouTubeEmbedPlayer extends EmbedVideoElement {
 
   private getStart(): number | undefined {
     return (
-      this.resolveStartSeconds() ?? (Number(this.getProviderConfig("youtube").start) || undefined)
+      this.takeStartSeconds() ?? (Number(this.getProviderConfig("youtube").start) || undefined)
     );
   }
 
@@ -58,10 +70,9 @@ class YouTubeEmbedPlayer extends EmbedVideoElement {
     const canReusePlayer = this.createdSettings === JSON.stringify(this.getFixedSettings());
     if (!videoId || !this.player || !canReusePlayer) return false;
 
-    this.isSwapping = true;
+    this.shouldPauseAfterSeek = false;
     this.clearFramePoll();
-    const shouldPlay = this.isOn(this.hasAttribute("playing") ? "playing" : "autoplay");
-    if (shouldPlay) {
+    if (this.shouldPlay) {
       this.player.loadVideoById(videoId, this.getStart());
     } else {
       this.player.cueVideoById(videoId, this.getStart());
@@ -72,98 +83,99 @@ class YouTubeEmbedPlayer extends EmbedVideoElement {
   protected override unload(): void {
     super.unload();
     this.clearFramePoll();
-    this.isSwapping = false;
+    this.shouldPauseAfterSeek = false;
     this.api?.destroy();
     this.api = null;
     this.player = null;
   }
 
-  protected override open(src: string): void {
+  protected override async open(src: string): Promise<void> {
     const { videoId } = parseYouTubeUrl(src);
-    if (!videoId) return;
+    if (!videoId) throw createPlayerError("unsupported", "Not a YouTube video URL");
 
     const { loadId } = this;
+    await loadYouTubeApi();
+    if (loadId !== this.loadId) return;
+
     const ifCurrent =
       <TEvent>(handle: (event: TEvent) => void) =>
       (event: TEvent) => {
         if (loadId === this.loadId) handle(event);
       };
-
-    void loadYouTubeApi().then(() => {
-      if (loadId !== this.loadId) return;
-
-      const settings = this.getFixedSettings();
-      const start = this.getStart();
-      this.createdSettings = JSON.stringify(settings);
-      this.api = new window.YT!.Player(this.embedContainer, {
-        videoId,
-        playerVars: {
-          autoplay: this.isOn("autoplay") ? 1 : 0,
-          mute: this.isOn("muted") ? 1 : 0,
-          origin: window.location.origin,
-          ...settings,
-          ...(start !== undefined ? { start: Math.floor(start) } : {}),
-        },
-        events: {
-          onReady: ifCurrent(({ target }) => {
-            this.player = target;
-            this.disableCaptions();
-            this.handlePlayerReady();
-          }),
-          onStateChange: ifCurrent(({ data }) => this.handleStateChange(data)),
-          onError: ifCurrent(({ data }) => this.reportError("YouTube playback error", data)),
-          onPlaybackRateChange: ifCurrent(({ data }) => this.emit("onPlaybackRateChange", data)),
-          onPlaybackQualityChange: ifCurrent(({ data }) =>
-            this.emit("onPlaybackQualityChange", data)
-          ),
-        },
-      });
-      this.api.addEventListener(
-        "onVolumeChange",
-        ifCurrent(({ data }) => {
-          this.updateVolume(data.volume);
-          this.updateMuted(data.muted);
-        })
-      );
-      this.api.addEventListener(
-        "onVideoProgress",
-        ifCurrent(({ data }) => {
-          if (!this.isSwapping) this.updateTime(data);
-        })
-      );
+    const settings = this.getFixedSettings();
+    const start = this.getStart();
+    this.createdSettings = JSON.stringify(settings);
+    this.api = new window.YT!.Player(this.embedContainer, {
+      videoId,
+      playerVars: {
+        autoplay: this.shouldPlay ? 1 : 0,
+        mute: this.muted ? 1 : 0,
+        origin: window.location.origin,
+        ...settings,
+        ...(start !== undefined ? { start: Math.floor(start) } : {}),
+      },
+      events: {
+        onReady: ifCurrent(({ target }) => {
+          this.player = target;
+          this.disableCaptions();
+          this.updateDuration(target.getDuration());
+          this.handlePlayerReady();
+        }),
+        onStateChange: ifCurrent(({ data }) => this.handleStateChange(data)),
+        onAutoplayBlocked: ifCurrent(() => this.reportPlayBlocked()),
+        onError: ifCurrent(({ data }) =>
+          this.reportError(
+            createPlayerError(ERROR_REASONS[data] ?? "unknown", "YouTube playback error", data)
+          )
+        ),
+        onPlaybackRateChange: ifCurrent(({ data }) => this.emit("onPlaybackRateChange", data)),
+        onPlaybackQualityChange: ifCurrent(({ data }) =>
+          this.emit("onPlaybackQualityChange", data)
+        ),
+      },
     });
+    this.api.addEventListener(
+      "onVolumeChange",
+      ifCurrent(({ data }) => {
+        this.updateVolume(data.volume);
+        this.updateMuted(data.muted);
+      })
+    );
+    this.api.addEventListener(
+      "onVideoProgress",
+      ifCurrent(({ data }) => this.updateTime(data))
+    );
   }
 
   private handleStateChange(playerState: number): void {
     switch (playerState) {
       case YT_PLAYER_STATE.UNSTARTED:
-        this.emit("onReady");
+        this.handleVideoReady();
         break;
       case YT_PLAYER_STATE.PLAYING:
-        this.isSwapping = false;
         this.disableCaptions();
-        if (!this.hasAnnouncedPlay) this.emit("onPlay");
-        this.hasAnnouncedPlay = false;
-        this.emit("onPlaying");
+        if (this.shouldPauseAfterSeek && !this.shouldPlay) {
+          this.player?.pauseVideo();
+        } else {
+          this.reportPlayback("playing");
+        }
+        this.shouldPauseAfterSeek = false;
+        this.updateDuration(this.player?.getDuration());
         this.pollForVisibleFrame();
         break;
       case YT_PLAYER_STATE.PAUSED:
-        // YouTube reports a pause while it changes videos. Passing it on would have the app
-        // pause the new video.
-        if (this.isSwapping || this.getAttribute("playing") === "true") break;
-        this.hasAnnouncedPlay = false;
-        this.emit("onPause");
+        this.shouldPauseAfterSeek = false;
+        this.reportPlayback("paused");
         break;
       case YT_PLAYER_STATE.BUFFERING:
-        this.emit("onBuffering");
+        this.reportPlayback("buffering");
         break;
       case YT_PLAYER_STATE.ENDED:
-        if (this.isSwapping) break;
-        this.hasAnnouncedPlay = false;
-        this.emit("onEnded");
+        this.reportPlayback("ended");
         break;
       case YT_PLAYER_STATE.CUED:
-        this.isSwapping = false;
+        this.handleVideoReady();
+        this.updateDuration(this.player?.getDuration());
         this.emit("onCued");
         break;
     }
@@ -209,34 +221,19 @@ class YouTubeEmbedPlayer extends EmbedVideoElement {
     }
   }
 
-  /** React sets playing="false" alongside autoplay on mount; pausing would undo the autoplay. */
-  protected override shouldKeepAutoplay(): boolean {
-    return this.isOn("autoplay") && !this.isOn("playing");
-  }
-
-  override attributeChangedCallback(
-    name: string,
-    oldValue: string | null,
-    newValue: string | null
-  ): void {
-    if (name === "playing" && !oldValue && this.shouldKeepAutoplay()) return;
-
-    super.attributeChangedCallback(name, oldValue, newValue);
-  }
-
-  override play(): Promise<void> {
-    this.hasAnnouncedPlay = true;
-    this.emit("onPlay");
+  protected override sendPlay(): void {
     this.player?.playVideo();
-    return Promise.resolve();
   }
 
-  override pause(): Promise<void> {
+  protected override sendPause(): void {
     this.player?.pauseVideo();
-    return Promise.resolve();
   }
 
-  override seek(seconds: number): void {
+  protected override sendSeek(seconds: number): void {
+    const playerState = this.player?.getPlayerState();
+    const isStarted =
+      playerState === YT_PLAYER_STATE.PLAYING || playerState === YT_PLAYER_STATE.PAUSED;
+    if (!isStarted && !this.shouldPlay) this.shouldPauseAfterSeek = true;
     this.player?.seekTo(seconds, true);
   }
 
@@ -249,21 +246,8 @@ class YouTubeEmbedPlayer extends EmbedVideoElement {
     this.player?.setVolume(volume);
   }
 
-  override get paused(): boolean {
-    const playerState = this.player?.getPlayerState();
-    return playerState === YT_PLAYER_STATE.PAUSED || playerState === YT_PLAYER_STATE.ENDED;
-  }
-
-  override get currentTime(): number {
-    return this.player?.getCurrentTime() ?? 0;
-  }
-
-  override set currentTime(seconds: number) {
-    this.seek(seconds);
-  }
-
-  override get duration(): number {
-    return this.player?.getDuration() ?? 0;
+  protected override readCurrentTime(): number | undefined {
+    return this.player?.getCurrentTime();
   }
 }
 

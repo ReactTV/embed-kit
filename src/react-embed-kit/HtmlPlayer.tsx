@@ -1,11 +1,20 @@
 import React, { forwardRef, useEffect, useMemo, useRef } from "react";
 import { mergeRefs } from "react-merge-refs";
+import { createPlayerError } from "../elements/_base/createPlayerError.js";
+import type { TPlayerErrorReason } from "../elements/_base/player.types.js";
 import { AUDIO_EXTENSIONS } from "./constants.js";
 import type { ReactEmbedKitProps } from "./ReactEmbedKit.js";
 
 export type HtmlPlayerProps = Omit<ReactEmbedKitProps, "ref" | "src"> & { src: string };
 
 const SEEK_TOLERANCE_SECONDS = 0.25;
+
+/** By `MediaError.code`. */
+const ERROR_REASONS: Record<number, TPlayerErrorReason> = {
+  2: "network",
+  3: "unplayable",
+  4: "unavailable",
+};
 
 /** Calls back once the element shows a frame, on `canplay` where the browser has no frame callback. */
 const onNextFrame = (media: HTMLMediaElement, callback: () => void) => {
@@ -39,26 +48,25 @@ const HtmlPlayer = forwardRef<HTMLMediaElement, HtmlPlayerProps>((props, ref) =>
   getStartSecondsRef.current = props.getStartSeconds;
 
   const hasShownFrameRef = useRef(false);
-  /** After src changes, skip one pause() so autoPlay is not undone while playing is still false. */
-  const skipInitialPauseRef = useRef(false);
+  /** The first file autoplays even while playing is still false, so skip its pause(). */
+  const skipInitialPauseRef = useRef(autoplay && !playing);
+  const wasMutedRef = useRef(muted);
   useEffect(() => {
-    skipInitialPauseRef.current = autoplay && !playing;
     hasShownFrameRef.current = false;
-    // Only a new src starts over, so autoplay and playing are left out.
   }, [src]);
 
   const start = startSeconds && startSeconds >= 1 ? Math.floor(startSeconds) : undefined;
   useEffect(() => {
     const media = mediaRef.current;
-    if (!media || start === undefined) return;
+    if (!media) return;
 
     // Resolved once, so the `canplay` retry doesn't seek again to a position that has moved on.
     let target: number | undefined;
     const seekToStart = () => {
       if (media.readyState === HTMLMediaElement.HAVE_NOTHING) return;
 
-      target ??= getStartSecondsRef.current?.() ?? start;
-      if (Math.abs(media.currentTime - target) >= SEEK_TOLERANCE_SECONDS) {
+      target ??= getStartSecondsRef.current?.() ?? start ?? 0;
+      if (target > 0 && Math.abs(media.currentTime - target) >= SEEK_TOLERANCE_SECONDS) {
         media.currentTime = target;
       }
     };
@@ -78,7 +86,8 @@ const HtmlPlayer = forwardRef<HTMLMediaElement, HtmlPlayerProps>((props, ref) =>
     if (!media) return;
 
     if (playing) {
-      void media.play();
+      // Blocked and interrupted playback shows as `paused`.
+      media.play().catch(() => {});
     } else if (!skipInitialPauseRef.current) {
       media.pause();
     }
@@ -104,6 +113,16 @@ const HtmlPlayer = forwardRef<HTMLMediaElement, HtmlPlayerProps>((props, ref) =>
     });
   };
 
+  const handleVolumeChange = ({
+    currentTarget: { volume: newVolume, muted: isMuted },
+  }: React.SyntheticEvent<HTMLMediaElement>) => {
+    props.onVolumeChange?.(Math.round(newVolume * 100));
+    if (isMuted === wasMutedRef.current) return;
+
+    wasMutedRef.current = isMuted;
+    props.onMuteChange?.(isMuted);
+  };
+
   return (
     <Media
       ref={mergedRef as React.Ref<HTMLVideoElement & HTMLAudioElement>}
@@ -118,9 +137,11 @@ const HtmlPlayer = forwardRef<HTMLMediaElement, HtmlPlayerProps>((props, ref) =>
       onPlay={() => props.onPlay?.()}
       onPlaying={handlePlaying}
       onWaiting={() => props.onBuffering?.()}
-      onPause={() => props.onPause?.()}
+      onPause={(event) => {
+        if (!event.currentTarget.ended) props.onPause?.();
+      }}
       onEnded={() => props.onEnded?.()}
-      onVolumeChange={(event) => props.onVolumeChange?.(event.currentTarget.volume * 100)}
+      onVolumeChange={handleVolumeChange}
       onTimeUpdate={(event) => props.onProgress?.(event.currentTarget.currentTime)}
       onDurationChange={(event) => {
         const { duration } = event.currentTarget;
@@ -128,7 +149,10 @@ const HtmlPlayer = forwardRef<HTMLMediaElement, HtmlPlayerProps>((props, ref) =>
       }}
       onError={(event) => {
         const { error } = event.currentTarget;
-        if (error) props.onError?.(error);
+        if (!error) return;
+
+        const reason = ERROR_REASONS[error.code] ?? "unknown";
+        props.onError?.(createPlayerError(reason, error.message, error.code));
       }}
       onRateChange={(event) => props.onPlaybackRateChange?.(event.currentTarget.playbackRate)}
     />

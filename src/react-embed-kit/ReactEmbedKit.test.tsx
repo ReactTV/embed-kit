@@ -64,6 +64,18 @@ class FakeYouTubePlayer {
     this.listeners[name] = listener;
   }
 
+  blockAutoplay() {
+    this.options.events?.onAutoplayBlocked?.({ target: this as never });
+  }
+
+  fail(code: number) {
+    this.options.events?.onError?.({ data: code });
+  }
+
+  reportVolume(volume: number, muted: boolean) {
+    this.listeners.onVolumeChange?.({ data: { volume, muted } });
+  }
+
   changeState(state: number) {
     this.state = state;
     this.options.events?.onStateChange?.({ data: state });
@@ -92,6 +104,8 @@ const render = async (props: ReactEmbedKitProps) => {
 };
 
 const latestPlayer = () => FakeYouTubePlayer.created.at(-1)!;
+
+const getElement = () => host.querySelector<HTMLVideoElement>("youtube-video")!;
 
 const getIframe = () =>
   host
@@ -254,6 +268,188 @@ describe("YouTube", () => {
   });
 });
 
+describe("acting like a video element", () => {
+  const playing = () => act(async () => latestPlayer().changeState(YT_PLAYER_STATE.PLAYING));
+
+  it("reports a pause made in the player while it's asked to play, once", async () => {
+    const callbacks = { onPlay: vi.fn(), onPause: vi.fn() };
+    await render({ src: youTubeUrl("a"), ...callbacks });
+    await playing();
+    latestPlayer().changeState(YT_PLAYER_STATE.PAUSED);
+    latestPlayer().changeState(YT_PLAYER_STATE.PAUSED);
+    expect(callbacks.onPause).toHaveBeenCalledOnce();
+    expect(getElement().paused).toBe(true);
+
+    await playing();
+    expect(callbacks.onPlay).toHaveBeenCalledTimes(2);
+  });
+
+  it("doesn't send a pause back to a player that paused itself", async () => {
+    await render({ src: youTubeUrl("a") });
+    await playing();
+    latestPlayer().changeState(YT_PLAYER_STATE.PAUSED);
+    await render({ src: youTubeUrl("a"), playing: false });
+
+    expect(latestPlayer().pauseVideo).not.toHaveBeenCalled();
+  });
+
+  it("is ended and paused at the end, without a pause event", async () => {
+    const callbacks = { onEnded: vi.fn(), onPause: vi.fn() };
+    await render({ src: youTubeUrl("a"), ...callbacks });
+    await playing();
+    latestPlayer().changeState(YT_PLAYER_STATE.ENDED);
+
+    expect(getElement()).toMatchObject({ ended: true, paused: true });
+    expect(callbacks.onEnded).toHaveBeenCalledOnce();
+    expect(callbacks.onPause).not.toHaveBeenCalled();
+  });
+
+  it("holds commands until the player is ready", async () => {
+    FakeYouTubePlayer.isAutoReady = false;
+    await render({ src: youTubeUrl("a"), playing: undefined, autoplay: false });
+    const element = getElement();
+    element.muted = false;
+    element.volume = 0.4;
+    element.currentTime = 25;
+    void element.play();
+    expect(element).toMatchObject({ muted: false, volume: 0.4, currentTime: 25, readyState: 0 });
+    expect(latestPlayer().playVideo).not.toHaveBeenCalled();
+
+    latestPlayer().becomeReady();
+    expect(latestPlayer().unMute).toHaveBeenCalledOnce();
+    expect(latestPlayer().setVolume).toHaveBeenLastCalledWith(40);
+    expect(latestPlayer().seekTo).toHaveBeenCalledWith(25, true);
+    expect(latestPlayer().playVideo).toHaveBeenCalledOnce();
+    expect(element.readyState).toBeGreaterThan(0);
+  });
+
+  it("pauses a video that was paused while it loaded", async () => {
+    FakeYouTubePlayer.isAutoReady = false;
+    await render({ src: youTubeUrl("a") });
+    getElement().pause();
+    latestPlayer().becomeReady();
+
+    expect(latestPlayer().pauseVideo).toHaveBeenCalledOnce();
+    expect(latestPlayer().playVideo).not.toHaveBeenCalled();
+  });
+
+  it("starts a video set from code at the position and play state set with it", async () => {
+    await render({ src: youTubeUrl("a"), playing: false });
+    const element = getElement();
+    element.src = youTubeUrl("b");
+    element.currentTime = 80;
+    void element.play();
+    await settle();
+
+    expect(latestPlayer().loadVideoById.mock.calls).toEqual([[id("b"), 80]]);
+  });
+
+  it("settles play() with what happened", async () => {
+    await render({ src: youTubeUrl("a"), playing: undefined, autoplay: false });
+    const blocked = getElement().play();
+    latestPlayer().blockAutoplay();
+    await expect(blocked).rejects.toMatchObject({ name: "NotAllowedError" });
+
+    const interrupted = getElement().play();
+    getElement().pause();
+    await expect(interrupted).rejects.toMatchObject({ name: "AbortError" });
+
+    const played = getElement().play();
+    await playing();
+    await expect(played).resolves.toBeUndefined();
+  });
+
+  it("sends one command for repeated play() calls, and none once it plays or has failed", async () => {
+    await render({ src: youTubeUrl("a"), playing: undefined, autoplay: false });
+    void getElement().play();
+    void getElement().play();
+    expect(latestPlayer().playVideo).toHaveBeenCalledOnce();
+
+    await playing();
+    void getElement().play();
+    latestPlayer().fail(150);
+    latestPlayer().changeState(YT_PLAYER_STATE.PAUSED);
+    await expect(getElement().play()).rejects.toMatchObject({ name: "NotSupportedError" });
+    expect(latestPlayer().playVideo).toHaveBeenCalledOnce();
+  });
+
+  it("stays paused when a video that hasn't started is moved", async () => {
+    const onPlay = vi.fn();
+    await render({ src: youTubeUrl("a"), playing: undefined, autoplay: false, onPlay });
+    getElement().currentTime = 50;
+    latestPlayer().changeState(YT_PLAYER_STATE.BUFFERING);
+    getElement().currentTime = 60;
+    await playing();
+    expect(latestPlayer().pauseVideo).toHaveBeenCalledOnce();
+    expect(onPlay).not.toHaveBeenCalled();
+
+    latestPlayer().changeState(YT_PLAYER_STATE.PAUSED);
+    void getElement().play();
+    await playing();
+    expect(onPlay).toHaveBeenCalledOnce();
+  });
+
+  it("uses 0-1 volume from code and 0-100 in callbacks", async () => {
+    const callbacks = { onVolumeChange: vi.fn(), onMuteChange: vi.fn() };
+    await render({ src: youTubeUrl("a"), volume: 20, ...callbacks });
+    latestPlayer().reportVolume(65, false);
+
+    expect(getElement()).toMatchObject({ volume: 0.65, muted: false });
+    expect(callbacks.onVolumeChange).toHaveBeenLastCalledWith(65);
+    expect(callbacks.onMuteChange).toHaveBeenLastCalledWith(false);
+    expect(() => {
+      getElement().volume = 40;
+    }).toThrow();
+  });
+
+  it("fires the standard events", async () => {
+    await render({ src: youTubeUrl("a") });
+    const fired: string[] = [];
+    ["play", "playing", "pause", "waiting", "ended", "timeupdate", "durationchange"].forEach(
+      (name) => getElement().addEventListener(name, () => fired.push(name))
+    );
+    await playing();
+    latestPlayer().reportProgress(5);
+    latestPlayer().changeState(YT_PLAYER_STATE.BUFFERING);
+    latestPlayer().changeState(YT_PLAYER_STATE.PAUSED);
+    latestPlayer().changeState(YT_PLAYER_STATE.ENDED);
+
+    expect(fired).toEqual(["play", "playing", "timeupdate", "waiting", "pause", "ended"]);
+  });
+
+  it("keeps a bare muted attribute", () => {
+    const element = document.createElement("youtube-video") as HTMLVideoElement;
+    element.setAttribute("muted", "");
+    expect(element.muted).toBe(true);
+  });
+});
+
+describe("errors", () => {
+  it("gives YouTube errors a reason and keeps their code", async () => {
+    const onError = vi.fn();
+    await render({ src: youTubeUrl("a"), onError });
+    latestPlayer().fail(150);
+
+    expect(onError).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ code: 150, reason: "embedDisabled" })
+    );
+    expect(getElement().error).toMatchObject({ code: 150 });
+  });
+
+  it("reports a provider script that can't load", async () => {
+    const onError = vi.fn();
+    delete window.Vimeo;
+    const append = vi.spyOn(document.head, "appendChild").mockImplementation((node) => {
+      queueMicrotask(() => (node as unknown as HTMLScriptElement).onerror?.("blocked"));
+      return node;
+    });
+    await render({ src: "https://vimeo.com/123", onError });
+    append.mockRestore();
+
+    expect(onError).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ reason: "network" }));
+  });
+});
+
 describe("iframe providers", () => {
   it("creates one Twitch frame per video, muted and at the start position", async () => {
     const createElement = vi.spyOn(document, "createElement");
@@ -271,25 +467,36 @@ describe("iframe providers", () => {
   });
 
   it("reports Twitch playback", async () => {
-    const callbacks = { onProgress: vi.fn(), onVolumeChange: vi.fn(), onPause: vi.fn() };
+    const callbacks = {
+      onProgress: vi.fn(),
+      onVolumeChange: vi.fn(),
+      onPlaying: vi.fn(),
+      onPause: vi.fn(),
+    };
     await render({ src: "https://www.twitch.tv/somebody", ...callbacks });
-    const sendState = (playback: string) =>
+    const sendMessage = (data: object) =>
       window.dispatchEvent(
         new MessageEvent("message", {
           source: getIframe()!.contentWindow as never,
           origin: "https://player.twitch.tv",
-          data: {
-            namespace: "twitch-embed-player-proxy",
-            eventName: "UPDATE_STATE",
-            params: { playback, currentTime: 12, volume: 0.55, muted: true },
-          },
+          data,
         })
       );
+    const sendState = (playback: string, muted = false) =>
+      sendMessage({
+        namespace: "twitch-embed-player-proxy",
+        eventName: "UPDATE_STATE",
+        params: { playback, currentTime: 12, volume: 0.55, muted },
+      });
+    sendMessage({ namespace: "twitch-embed", eventName: "ready", params: {} });
+    sendState("Playing", true);
+    expect(callbacks.onVolumeChange).not.toHaveBeenCalled();
     sendState("Playing");
     sendState("Paused");
 
     expect(callbacks.onProgress).toHaveBeenLastCalledWith(12);
     expect(callbacks.onVolumeChange).toHaveBeenCalledWith(55);
+    expect(callbacks.onPlaying).toHaveBeenCalledOnce();
     expect(callbacks.onPause).toHaveBeenCalledOnce();
   });
 
@@ -297,11 +504,13 @@ describe("iframe providers", () => {
     window.Vimeo = {
       Player: class {
         on = vi.fn();
-        play = vi.fn();
-        pause = vi.fn();
+        ready = vi.fn(async () => {});
+        play = vi.fn(async () => {});
+        pause = vi.fn(async () => {});
+        getPaused = vi.fn(async () => false);
         setMuted = vi.fn();
         setVolume = vi.fn();
-        destroy = vi.fn();
+        destroy = vi.fn(async () => {});
       } as never,
     };
     await render({ src: "https://vimeo.com/123", startSeconds: 42 });
@@ -354,11 +563,26 @@ describe("ReactEmbedKit", () => {
     expect(video.currentTime).toBe(33);
   });
 
-  it("reports a URL no provider plays", async () => {
-    const onUnsupportedUrl = vi.fn();
-    await render({ src: "https://example.com/page", onUnsupportedUrl });
+  it("starts files at a live position with no start time, and reports mute changes", async () => {
+    const onMuteChange = vi.fn();
+    await render({ src: "https://example.com/a.mp4", getStartSeconds: () => 12, onMuteChange });
+    const video = host.querySelector("video")!;
+    Object.defineProperty(video, "readyState", { value: 1 });
+    video.dispatchEvent(new Event("loadedmetadata"));
+    expect(video.currentTime).toBe(12);
 
-    expect(onUnsupportedUrl).toHaveBeenCalledExactlyOnceWith("https://example.com/page");
+    video.muted = false;
+    video.dispatchEvent(new Event("volumechange"));
+    expect(onMuteChange).toHaveBeenLastCalledWith(false);
+  });
+
+  it("reports a URL no provider plays", async () => {
+    const onError = vi.fn();
+    await render({ src: "https://example.com/page", onError });
+
+    expect(onError).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ reason: "unsupported" })
+    );
   });
 
   it("points the ref at the player", async () => {

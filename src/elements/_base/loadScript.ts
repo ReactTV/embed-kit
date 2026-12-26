@@ -1,3 +1,5 @@
+import { createPlayerError } from "./createPlayerError.js";
+
 export interface LoadScriptOptions {
   /** Skips loading when the page already has the SDK. */
   isLoaded: () => boolean;
@@ -5,6 +7,9 @@ export interface LoadScriptOptions {
   ready?: () => Promise<void>;
   errorMessage: string;
 }
+
+/** Some blockers answer with an empty script, so neither an error nor the ready callback comes. */
+const LOAD_TIMEOUT_MS = 20_000;
 
 const pendingScripts = new Map<string, Promise<void>>();
 
@@ -18,18 +23,25 @@ export function loadScript(
   const pending = pendingScripts.get(url);
   if (pending) return pending;
 
+  let timeoutId: ReturnType<typeof setTimeout> | undefined;
   const loading = new Promise<void>((resolve, reject) => {
+    const fail = () => reject(createPlayerError("network", errorMessage));
+    timeoutId = setTimeout(fail, LOAD_TIMEOUT_MS);
+
     const script = document.createElement("script");
     script.src = url;
     script.async = true;
-    script.onerror = () => reject(new Error(errorMessage));
+    script.onerror = fail;
     if (ready) {
-      ready().then(resolve, reject);
+      ready().then(resolve, fail);
     } else {
-      script.onload = () => resolve();
+      script.onload = () => (isLoaded() ? resolve() : fail());
     }
     document.head.appendChild(script);
-  }).finally(() => pendingScripts.delete(url));
+  }).finally(() => {
+    clearTimeout(timeoutId);
+    pendingScripts.delete(url);
+  });
 
   pendingScripts.set(url, loading);
   return loading;

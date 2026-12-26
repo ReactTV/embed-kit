@@ -155,7 +155,7 @@ export function ReactEmbedKitTestPage(): React.ReactElement {
         ["duration", formatTime(data.duration)],
         ["paused", String(data.paused)],
         ["muted", String(data.muted)],
-        ["volume", data.volume != null ? `${Math.round(data.volume)}%` : "—"],
+        ["volume", data.volume != null ? `${Math.round(data.volume * 100)}%` : "—"],
         ["isBuffering", String(buffering)],
       ]
     : [];
@@ -352,11 +352,6 @@ export function ReactEmbedKitTestPage(): React.ReactElement {
           onError={(d) => console.warn("Embed error:", d)}
           onVolumeChange={(v) => setVolume(v)}
           onMuteChange={(m) => setMuted(m)}
-          onUnsupportedUrl={(u) => {
-            setPlayer(null);
-            // eslint-disable-next-line no-console
-            console.warn("Unsupported URL:", u);
-          }}
         />
       </div>
       <div className="controls">
