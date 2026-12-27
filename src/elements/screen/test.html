@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Screen — embed-kit</title>
+    <style>
+      body {
+        font-family: system-ui, sans-serif;
+        max-width: 42rem;
+        margin: 2rem auto;
+        padding: 0 1rem;
+      }
+      h1 {
+        font-size: 1.25rem;
+      }
+      .embed-wrap {
+        margin: 1rem 0;
+      }
+      screen-video {
+        display: block;
+        height: 315px;
+      }
+      screen-video:not(:defined) {
+        min-height: 200px;
+        background: #eee;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        color: #666;
+      }
+      screen-video:not(:defined)::before {
+        content: "Loading… (use npx serve . if this stays)";
+      }
+      .card {
+        display: grid;
+        place-items: center;
+        height: 100%;
+        background: #1d2b64;
+        color: #fff;
+        font-size: 2rem;
+      }
+      .server-hint {
+        font-size: 0.875rem;
+        color: #666;
+        margin-bottom: 1rem;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Screen</h1>
+    <p class="server-hint">
+      If the screen doesn’t appear, run <code>npx serve .</code> from the project root (ES modules
+      require a server).
+    </p>
+    <p>Ten seconds long. It plays its own children, and the buttons use the video API.</p>
+    <div class="embed-wrap">
+      <screen-video id="screen" src="screen?seconds=10" autoplay>
+        <div class="card">Any HTML goes here</div>
+      </screen-video>
+    </div>
+    <button type="button" id="play">Play</button>
+    <button type="button" id="pause">Pause</button>
+    <button type="button" id="seek">Seek to 0:05</button>
+    <p id="status"></p>
+    <p><a href="../../test/index.html">← Back to test index</a></p>
+
+    <script type="module">
+      import "../../../dist/elements/screen/player.js";
+
+      const screen = document.getElementById("screen");
+      const status = document.getElementById("status");
+      const showStatus = () => {
+        const state = screen.ended ? "ended" : screen.paused ? "paused" : "playing";
+        status.textContent = `${screen.currentTime.toFixed(1)} of ${screen.duration} seconds, ${state}`;
+      };
+      ["play", "pause", "timeupdate", "ended"].forEach((name) =>
+        screen.addEventListener(name, showStatus)
+      );
+      document.getElementById("play").onclick = () => screen.play();
+      document.getElementById("pause").onclick = () => screen.pause();
+      document.getElementById("seek").onclick = () => {
+        screen.currentTime = 5;
+      };
+    </script>
+  </body>
+</html>

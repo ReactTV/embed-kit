@@ -12,6 +12,7 @@ import {
 } from "../../elements/twitch/constants.js";
 import { SOURCE_URL as TIKTOK_SOURCE_URL } from "../../elements/tiktok/constants.js";
 import { SOURCE_URL as DAILYMOTION_SOURCE_URL } from "../../elements/dailymotion/constants.js";
+import { REGEX_SCREEN, SOURCE_URL as SCREEN_SOURCE_URL } from "../../elements/screen/constants.js";
 
 const MP4_SAMPLE_URL =
   "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4";
@@ -63,6 +64,10 @@ const PRESETS: { label: string; urls: string[] }[] = [
     label: "Archive.org",
     urls: [ARCHIVE_ORG_GOOF_GAS_OUTTAKE_URL],
   },
+  {
+    label: "Screen",
+    urls: [SCREEN_SOURCE_URL, "screen?seconds=90"],
+  },
 ];
 
 function formatTime(seconds: number | null | undefined): string {
@@ -70,6 +75,35 @@ function formatTime(seconds: number | null | undefined): string {
   const m = Math.floor(seconds / 60);
   const s = Math.floor(seconds % 60);
   return `${m}:${String(s).padStart(2, "0")}`;
+}
+
+/** Stays in step with the player, so pausing and seeking move it too. */
+function Countdown({ player }: { player: EmbedPlayerRef }): React.ReactElement {
+  const [remainingSeconds, setRemainingSeconds] = useState(0);
+  useEffect(() => {
+    if (!player) return;
+
+    const update = () => setRemainingSeconds(Math.ceil(player.duration - player.currentTime));
+    const events = ["timeupdate", "durationchange", "ended"];
+    update();
+    events.forEach((name) => player.addEventListener(name, update));
+    return () => events.forEach((name) => player.removeEventListener(name, update));
+  }, [player]);
+
+  return (
+    <div
+      style={{
+        display: "grid",
+        placeItems: "center",
+        height: "100%",
+        background: "linear-gradient(160deg, #1d2b64, #b0413e)",
+        fontSize: "5rem",
+        fontVariantNumeric: "tabular-nums",
+      }}
+    >
+      {formatTime(remainingSeconds)}
+    </div>
+  );
 }
 
 interface PollData {
@@ -162,7 +196,7 @@ export function ReactEmbedKitTestPage(): React.ReactElement {
 
   const isYouTube = /youtube\.com|youtu\.be/.test(url);
   const isDirectMedia = !!(url.match(AUDIO_EXTENSIONS) || url.match(VIDEO_EXTENSIONS));
-  const supportsStartSeconds = isYouTube || isDirectMedia;
+  const supportsStartSeconds = isYouTube || isDirectMedia || REGEX_SCREEN.test(url);
 
   const currentPreset = selectedPresetIdx >= 0 ? PRESETS[selectedPresetIdx] : null;
   const canCycle = currentPreset != null && currentPreset.urls.length > 1;
@@ -229,7 +263,7 @@ export function ReactEmbedKitTestPage(): React.ReactElement {
       <div style={{ display: "flex", gap: "0.5rem", alignItems: "center" }}>
         <input
           id="url"
-          type="url"
+          type="text"
           value={url}
           onChange={(e) => {
             setUrlState({ idx: 0, url: e.target.value });
@@ -245,7 +279,8 @@ export function ReactEmbedKitTestPage(): React.ReactElement {
         )}
       </div>
       <p className="hint">
-        Try: YouTube, youtu.be, Vimeo, Twitch videos/clips/channel, TikTok, Dailymotion, or MP4 URL
+        Try: YouTube, youtu.be, Vimeo, Twitch videos/clips/channel, TikTok, Dailymotion, MP4 URL, or
+        screen?seconds=60
       </p>
       <div className="player-options" style={{ marginBottom: "0.75rem" }}>
         <label
@@ -352,7 +387,9 @@ export function ReactEmbedKitTestPage(): React.ReactElement {
           onError={(d) => console.warn("Embed error:", d)}
           onVolumeChange={(v) => setVolume(v)}
           onMuteChange={(m) => setMuted(m)}
-        />
+        >
+          <Countdown player={player} />
+        </ReactEmbedKit>
       </div>
       <div className="controls">
         <button type="button" onClick={() => setPlaying(!playing)}>

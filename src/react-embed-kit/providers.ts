@@ -1,4 +1,5 @@
 import * as dailymotion from "../elements/dailymotion/constants.js";
+import * as screen from "../elements/screen/constants.js";
 import * as tiktok from "../elements/tiktok/constants.js";
 import * as twitch from "../elements/twitch/constants.js";
 import * as vimeo from "../elements/vimeo/constants.js";
@@ -10,6 +11,7 @@ export const EMBED_TAG = {
   TIKTOK: "tiktok-video",
   DAILYMOTION: "dailymotion-video",
   VIMEO: "vimeo-video",
+  SCREEN: "screen-video",
 } as const;
 
 export type EmbedTagName = (typeof EMBED_TAG)[keyof typeof EMBED_TAG];
@@ -44,6 +46,7 @@ const PROVIDER_PATTERNS: [EmbedTagName, RegExp[]][] = [
     EMBED_TAG.VIMEO,
     [vimeo.REGEX_PLAYER, vimeo.REGEX_DIRECT, vimeo.REGEX_CHANNELS, vimeo.REGEX_GROUPS],
   ],
+  [EMBED_TAG.SCREEN, [screen.REGEX_SCREEN]],
 ];
 
 /** The embed tag that plays `url`, or null when no provider matches. */

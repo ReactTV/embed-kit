@@ -40,6 +40,24 @@ The workflow in `.github/workflows/publish.yml` does the same when a GitHub rele
 - `startSeconds` sets where a video starts, and a new value loads it again. For live timelines, also pass `getStartSeconds`: it's read when the player is created, so loading time isn't lost.
 - YouTube, Dailymotion, Vimeo and Twitch VODs take the start position when they load. Media files seek once their metadata is in, and TikTok once its player is ready.
 
+## Screens
+
+A screen plays your own content for a set length, as if it were a video. Use one for a title card, a countdown or anything else that sits between videos:
+
+```tsx
+<ReactEmbedKit src="screen?seconds=60" playing onEnded={playNext}>
+  <TitleCard />
+</ReactEmbedKit>
+```
+
+It starts, pauses, seeks, reports its time and ends like every other source, so the code around it doesn't need a special case. The children stay in your page, so your styles, fonts and React context work, and they fill the player with `height: 100%`.
+
+- The length is in seconds and has to be more than 0. Without a valid one, `onError` reports `unsupported`.
+- Starting at or past the end ends it straight away. Playing it again after the end starts it over.
+- The clock doesn't pause anything inside the children. Read `currentTime` from the ref, or use `onProgress`, to keep them in step.
+- It has no sound or controls of its own. `muted` and `volume` are only remembered and reported.
+- In a background tab the time stays right, but the browser can delay `onProgress` and `onEnded`.
+
 ## Using the player like a `<video>`
 
 The ref works like a native video element, whichever provider is behind it:

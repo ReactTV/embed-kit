@@ -91,6 +91,10 @@ let host: HTMLElement;
 
 const settle = () =>
   act(async () => {
+    if (vi.isFakeTimers()) {
+      await vi.advanceTimersByTimeAsync(0);
+      return;
+    }
     await new Promise((resolve) => {
       setTimeout(resolve, 0);
     });
@@ -546,6 +550,209 @@ describe("iframe providers", () => {
 
     expect(latestPlayer().destroy).toHaveBeenCalledOnce();
     expect(getIframe()!.src).toContain("/player/v1/99?controls=0&autoplay=1");
+  });
+});
+
+describe("screens", () => {
+  const SCREEN = "screen?seconds=60";
+  const getScreen = () => host.querySelector<HTMLVideoElement>("screen-video")!;
+  const wait = (seconds: number) =>
+    act(async () => {
+      await vi.advanceTimersByTimeAsync(seconds * 1000);
+    });
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  it("plays its children for its length, then ends once", async () => {
+    const callbacks = { onDurationChange: vi.fn(), onEnded: vi.fn(), onPause: vi.fn() };
+    await render({ src: SCREEN, children: <p>Back soon</p>, ...callbacks });
+    expect(getScreen().textContent).toBe("Back soon");
+    expect(getScreen().shadowRoot!.querySelector("slot")).not.toBeNull();
+    expect(callbacks.onDurationChange).toHaveBeenCalledExactlyOnceWith(60);
+
+    await wait(59.9);
+    expect(callbacks.onEnded).not.toHaveBeenCalled();
+    await wait(0.1);
+    expect(getScreen()).toMatchObject({ currentTime: 60, ended: true, paused: true });
+
+    await wait(60);
+    expect(callbacks.onEnded).toHaveBeenCalledOnce();
+    expect(callbacks.onPause).not.toHaveBeenCalled();
+  });
+
+  it("is ready, then shows, then plays", async () => {
+    const order: string[] = [];
+    await render({
+      src: SCREEN,
+      onReady: () => order.push("ready"),
+      onVisibleFrame: () => order.push("visible"),
+      onPlay: () => order.push("play"),
+    });
+
+    expect(order).toEqual(["ready", "visible", "play"]);
+  });
+
+  it("starts at the live start position", async () => {
+    const onEnded = vi.fn();
+    await render({ src: SCREEN, startSeconds: 40, getStartSeconds: () => 45.5, onEnded });
+    expect(getScreen().currentTime).toBe(45.5);
+
+    await wait(14.5);
+    expect(onEnded).toHaveBeenCalledOnce();
+  });
+
+  it("ends straight away when it starts past the end", async () => {
+    const onEnded = vi.fn();
+    await render({ src: SCREEN, startSeconds: 90, onEnded });
+
+    expect(onEnded).toHaveBeenCalledOnce();
+    expect(getScreen().currentTime).toBe(60);
+  });
+
+  it("holds its position while paused", async () => {
+    const onPause = vi.fn();
+    await render({ src: SCREEN, onPause });
+    await wait(10);
+    await render({ src: SCREEN, onPause, playing: false });
+    await wait(100);
+    expect(onPause).toHaveBeenCalledOnce();
+    expect(getScreen()).toMatchObject({ currentTime: 10, paused: true });
+
+    await render({ src: SCREEN, onPause });
+    await wait(5);
+    expect(getScreen().currentTime).toBe(15);
+  });
+
+  it("waits to be played", async () => {
+    await render({ src: SCREEN, autoplay: false, playing: false });
+    await wait(5);
+    expect(getScreen()).toMatchObject({ currentTime: 0, paused: true });
+
+    const played = getScreen().play();
+    await wait(5);
+    await expect(played).resolves.toBeUndefined();
+    expect(getScreen().currentTime).toBe(5);
+  });
+
+  it("stays paused when it's paused right after play", async () => {
+    await render({ src: SCREEN, autoplay: false, playing: false });
+    const played = getScreen().play();
+    getScreen().pause();
+    await expect(played).rejects.toMatchObject({ name: "AbortError" });
+
+    await wait(5);
+    expect(getScreen()).toMatchObject({ currentTime: 0, paused: true });
+  });
+
+  it("moves when it's seeked, playing or paused", async () => {
+    const callbacks = { onEnded: vi.fn(), onProgress: vi.fn() };
+    await render({ src: SCREEN, ...callbacks });
+    getScreen().currentTime = 50;
+    await wait(5);
+    expect(getScreen().currentTime).toBe(55);
+
+    getScreen().pause();
+    getScreen().currentTime = 20;
+    expect(callbacks.onProgress).toHaveBeenLastCalledWith(20);
+    await wait(5);
+    expect(getScreen().currentTime).toBe(20);
+
+    void getScreen().play();
+    await wait(1);
+    getScreen().currentTime = 500;
+    expect(getScreen().currentTime).toBe(60);
+    expect(callbacks.onEnded).toHaveBeenCalledOnce();
+  });
+
+  it("starts over when it's played after the end, or carries on from a seek", async () => {
+    const onEnded = vi.fn();
+    await render({ src: SCREEN, onEnded });
+    await wait(60);
+    void getScreen().play();
+    await wait(10);
+    expect(getScreen()).toMatchObject({ currentTime: 10, ended: false, paused: false });
+
+    await wait(50);
+    expect(onEnded).toHaveBeenCalledTimes(2);
+    getScreen().currentTime = 30;
+    void getScreen().play();
+    await wait(1);
+    expect(getScreen().currentTime).toBe(31);
+  });
+
+  it("can be paused from a progress callback", async () => {
+    const onEnded = vi.fn();
+    const onProgress = vi.fn((seconds: number) => {
+      if (seconds >= 10) getScreen().pause();
+    });
+    await render({ src: SCREEN, onProgress, onEnded });
+    await wait(100);
+
+    expect(getScreen()).toMatchObject({ currentTime: 10, paused: true });
+    expect(onEnded).not.toHaveBeenCalled();
+  });
+
+  it("keeps time when the browser holds its timers back", async () => {
+    const onEnded = vi.fn();
+    await render({ src: SCREEN, onEnded });
+    const now = performance.now();
+    vi.spyOn(performance, "now").mockReturnValue(now + 45_000);
+    expect(getScreen().currentTime).toBe(45);
+
+    vi.spyOn(performance, "now").mockReturnValue(now + 300_000);
+    await wait(1);
+    expect(getScreen().currentTime).toBe(60);
+    expect(onEnded).toHaveBeenCalledOnce();
+  });
+
+  it("starts the next screen from the beginning, and keeps its children mounted", async () => {
+    const onEnded = vi.fn();
+    const children = <input />;
+    await render({ src: SCREEN, onEnded, children });
+    const input = host.querySelector("input");
+    await wait(30);
+    await render({ src: "screen?seconds=90", onEnded, children });
+    expect(getScreen()).toMatchObject({ currentTime: 0, duration: 90, paused: false });
+    expect(host.querySelector("input")).toBe(input);
+
+    await wait(89);
+    expect(onEnded).not.toHaveBeenCalled();
+    await wait(1);
+    expect(onEnded).toHaveBeenCalledOnce();
+  });
+
+  it("stops its clock when it's removed", async () => {
+    const callbacks = { onEnded: vi.fn(), onProgress: vi.fn() };
+    await render({ src: SCREEN, ...callbacks });
+    await act(async () => root.unmount());
+    root = createRoot(host);
+
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(["screen", "screen?seconds=", "screen?seconds=0", "screen?seconds=-5"])(
+    "reports %s as unsupported",
+    async (src) => {
+      const onError = vi.fn();
+      await render({ src, onError });
+
+      expect(onError).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ reason: "unsupported" })
+      );
+    }
+  );
+
+  it("only gives children to screens", async () => {
+    await render({ src: youTubeUrl("a"), children: <p>Back soon</p> });
+
+    expect(host.textContent).toBe("");
   });
 });
 

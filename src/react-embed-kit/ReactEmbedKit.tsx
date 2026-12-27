@@ -5,7 +5,7 @@ import { createPlayerError } from "../elements/_base/createPlayerError.js";
 import type { EmbedPlayerRef, IDispatchedEventCallbacks } from "../elements/_base/player.types.js";
 import { isMediaFileUrl } from "./constants.js";
 import HtmlPlayer from "./HtmlPlayer.js";
-import { getProviderForUrl } from "./providers.js";
+import { EMBED_TAG, getProviderForUrl } from "./providers.js";
 
 const DEFAULT_TICK_RATE_MS = 100;
 
@@ -29,6 +29,8 @@ const PLAYER_EVENTS = [
 
 export type ReactEmbedKitProps = IDispatchedEventCallbacks & {
   src?: string;
+  /** What a screen (`screen?seconds=60`) shows. Other sources ignore it. */
+  children?: React.ReactNode;
   width?: number;
   height?: number;
   className?: string;
@@ -76,6 +78,7 @@ const serializeConfig = (config: TProviderConfig | undefined) =>
 export function ReactEmbedKit(props: ReactEmbedKitProps): React.ReactElement {
   const {
     src = "",
+    children,
     height,
     className,
     style,
@@ -199,10 +202,14 @@ export function ReactEmbedKit(props: ReactEmbedKitProps): React.ReactElement {
       }}
     >
       {tagName &&
-        React.createElement(tagName, {
-          ref: elementRef,
-          style: { display: "block", width: "100%", height: "100%" },
-        })}
+        React.createElement(
+          tagName,
+          {
+            ref: elementRef,
+            style: { display: "block", width: "100%", height: "100%" },
+          },
+          tagName === EMBED_TAG.SCREEN ? children : undefined
+        )}
     </div>
   );
 }
