@@ -52,6 +52,18 @@ A screen plays your own content for a set length, as if it were a video. Use one
 
 It starts, pauses, seeks, reports its time and ends like every other source, so the code around it doesn't need a special case. The children stay in your page, so your styles, fonts and React context work, and they fill the player with `height: 100%`.
 
+If the children need to load something first, wait to play until it arrives:
+
+```tsx
+const { forecast } = useForecast(); // undefined until it arrives
+
+<ReactEmbedKit src="screen?seconds=60" playing={forecast !== undefined}>
+  <WeatherScreen forecast={forecast} />
+</ReactEmbedKit>
+```
+
+The children are on the page the whole time, so they can show a loading state. The clock starts, and `onPlaying` and `onVisibleFrame` fire, once it plays.
+
 - The length is in seconds and has to be more than 0. Without a valid one, `onError` reports `unsupported`.
 - Starting at or past the end ends it straight away. Playing it again after the end starts it over.
 - The clock doesn't pause anything inside the children. Read `currentTime` from the ref, or use `onProgress`, to keep them in step.

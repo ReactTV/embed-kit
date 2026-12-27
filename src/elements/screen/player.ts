@@ -25,7 +25,6 @@ class ScreenPlayer extends EmbedVideoElement {
     this.updateDuration(seconds);
     this.position = this.clampToLength(this.takeStartSeconds() ?? 0);
     this.handlePlayerReady();
-    this.emitVisibleFrameOnce();
   }
 
   protected override unload(): void {
@@ -71,6 +70,7 @@ class ScreenPlayer extends EmbedVideoElement {
     if (this.ended) this.position = 0;
     this.startedAt = performance.now();
     this.reportPlayback("playing");
+    this.emitVisibleFrameOnce();
     this.tick();
   }
 

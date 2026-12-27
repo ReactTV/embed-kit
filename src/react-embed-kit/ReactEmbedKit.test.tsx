@@ -587,7 +587,7 @@ describe("screens", () => {
     expect(callbacks.onPause).not.toHaveBeenCalled();
   });
 
-  it("is ready, then shows, then plays", async () => {
+  it("is ready, then plays, then shows", async () => {
     const order: string[] = [];
     await render({
       src: SCREEN,
@@ -596,7 +596,24 @@ describe("screens", () => {
       onPlay: () => order.push("play"),
     });
 
-    expect(order).toEqual(["ready", "visible", "play"]);
+    expect(order).toEqual(["ready", "play", "visible"]);
+  });
+
+  it("holds at its start position, with its children mounted, until it's played", async () => {
+    const callbacks = { onReady: vi.fn(), onPlaying: vi.fn(), onVisibleFrame: vi.fn() };
+    const props = { src: SCREEN, autoplay: false, startSeconds: 20, ...callbacks };
+    await render({ ...props, playing: false, children: <p>Loading</p> });
+    await wait(5);
+    expect(callbacks.onReady).toHaveBeenCalledOnce();
+    expect(callbacks.onPlaying).not.toHaveBeenCalled();
+    expect(callbacks.onVisibleFrame).not.toHaveBeenCalled();
+    expect(getScreen()).toMatchObject({ currentTime: 20, paused: true, textContent: "Loading" });
+
+    await render({ ...props, playing: true, children: <p>Sunny</p> });
+    await wait(5);
+    expect(callbacks.onPlaying).toHaveBeenCalledOnce();
+    expect(callbacks.onVisibleFrame).toHaveBeenCalledOnce();
+    expect(getScreen()).toMatchObject({ currentTime: 25, textContent: "Sunny" });
   });
 
   it("starts at the live start position", async () => {
