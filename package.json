@@ -1,6 +1,6 @@
 {
   "name": "@reacttv/embed-kit",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "description": "Normalized API across YouTube, Twitch, TikTok, and other embed sources",
   "type": "module",
   "exports": {
